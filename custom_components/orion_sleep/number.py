@@ -72,6 +72,7 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
     schedule update for today's day-of-week.
     """
 
+    _official_source = "schedules"
     _attr_native_min_value = -10
     _attr_native_max_value = 10
     _attr_native_step = 1
@@ -113,7 +114,7 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
             _LOGGER.error("No schedule available to update")
             return
 
-        day = schedule.get("day")
+        day = await self.coordinator.async_get_schedule_day()
         if day is None:
             _LOGGER.error("No day field in today's schedule")
             return
@@ -123,12 +124,13 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
             field=self._schedule_field,
             celsius=celsius,
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control(live_only=False)
 
 
 class OrionLedBrightnessNumber(OrionBaseEntity, NumberEntity):
     """LED brightness (0-100). Reads live state; writes via device_action."""
 
+    _official_source = "live"
     _attr_native_min_value = 0
     _attr_native_max_value = 100
     _attr_native_step = 1
@@ -152,4 +154,4 @@ class OrionLedBrightnessNumber(OrionBaseEntity, NumberEntity):
         await self.coordinator.api_client.device_action(
             self._device_id, "device_led_brightness", value=int(value)
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control()

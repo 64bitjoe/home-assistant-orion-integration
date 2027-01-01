@@ -14,6 +14,9 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
     """Base entity for Orion Sleep."""
 
     _attr_has_entity_name = True
+    # Which part of the official API this entity needs ("live", "schedules",
+    # "insights", "away"), or None. Has no effect without an official API key.
+    _official_source: str | None = None
 
     def __init__(
         self,
@@ -27,6 +30,16 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
         # under the hub (device_id) via via_device. When None, the entity
         # lives directly on the hub device.
         self._zone_id = zone_id
+
+    @property
+    def available(self) -> bool:
+        """Also unavailable when the official API cannot supply the value."""
+        return super().available and self._is_source_available()
+
+    def _is_source_available(self) -> bool:
+        return self.coordinator.is_source_available(
+            self._official_source, self._device_id
+        )
 
     @property
     def device_info(self) -> DeviceInfo:

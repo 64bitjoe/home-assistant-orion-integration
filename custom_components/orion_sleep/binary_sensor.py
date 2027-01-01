@@ -70,6 +70,7 @@ class OrionSessionActiveBinarySensor(OrionBaseEntity, BinarySensorEntity):
     to provide "Asleep / Not asleep" state labels.
     """
 
+    _official_source = "insights"
     _attr_translation_key = "sleep_session_active"
     _attr_icon = "mdi:bed"
 
@@ -113,6 +114,7 @@ class OrionSensorOnBedBinarySensor(OrionBaseEntity, BinarySensorEntity):
     so entities are named per sensor rather than per side.
     """
 
+    _official_source = "live"
     _attr_device_class = BinarySensorDeviceClass.OCCUPANCY
     _attr_icon = "mdi:bed-outline"
 
@@ -136,7 +138,8 @@ class OrionSensorOnBedBinarySensor(OrionBaseEntity, BinarySensorEntity):
         # Report available whenever we have a live payload at all,
         # even if the individual sensor hasn't reported yet.
         return (
-            self.coordinator.sensor_status_text(self._device_id, self._sensor_name)
+            self._is_source_available()
+            and self.coordinator.sensor_status_text(self._device_id, self._sensor_name)
             is not None
         )
 
@@ -144,6 +147,7 @@ class OrionSensorOnBedBinarySensor(OrionBaseEntity, BinarySensorEntity):
 class OrionProblemBinarySensor(OrionBaseEntity, BinarySensorEntity):
     """Diagnostic: device safety/error state from the live payload."""
 
+    _official_source = "live"
     _attr_translation_key = "device_problem"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC

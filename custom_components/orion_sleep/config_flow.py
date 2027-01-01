@@ -15,7 +15,13 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.selector import (
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .api import OrionApiClient, OrionApiError, OrionAuthError, OrionConnectionError
 from .const import (
@@ -24,12 +30,30 @@ from .const import (
     CONF_AUTH_VALUE,
     CONF_EXPIRES_AT,
     CONF_INSIGHTS_DAYS,
+    CONF_OFFICIAL_API_KEY,
+    CONF_OFFICIAL_PARTNER_API_KEY,
     CONF_PARTNER,
     CONF_REFRESH_TOKEN,
     CONF_SCAN_INTERVAL,
     DEFAULT_INSIGHTS_DAYS,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+)
+from .official_api import (
+    OfficialApiClient,
+    OfficialApiError,
+    OfficialAuthError,
+    OfficialConnectionError,
+    OfficialForbiddenError,
+    OfficialRateLimitError,
+    OfficialUnavailableError,
+    looks_like_key,
+)
+from .official_normalize import (
+    UnexpectedShape,
+    account_id,
+    normalize_devices,
+    other_account_ids,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -208,6 +232,10 @@ class OrionSleepConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
 
                 if self._reauth_entry:
+                    # A new app login must not drop the official API keys.
+                    for key in (CONF_OFFICIAL_API_KEY, CONF_OFFICIAL_PARTNER_API_KEY):
+                        if key in self._reauth_entry.data:
+                            data[key] = self._reauth_entry.data[key]
                     self.hass.config_entries.async_update_entry(
                         self._reauth_entry, data=data
                     )
@@ -273,8 +301,28 @@ class OrionSleepConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
+_OFFICIAL_KEY_SCHEMA = vol.Schema(
+    {
+        vol.Required("api_key"): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD, autocomplete="off")
+        )
+    }
+)
+
+# Checked in order, so subclasses come before OfficialApiError.
+_OFFICIAL_ERRORS: tuple[tuple[type[Exception], str], ...] = (
+    (OfficialAuthError, "invalid_api_key"),
+    (OfficialForbiddenError, "key_forbidden"),
+    (OfficialRateLimitError, "rate_limited"),
+    (OfficialUnavailableError, "api_unavailable"),
+    (OfficialConnectionError, "cannot_connect"),
+    (OfficialApiError, "unknown"),
+    (UnexpectedShape, "unknown"),
+)
+
+
 class OrionSleepOptionsFlow(OptionsFlow):
-    """Options flow: settings + link/remove a partner account."""
+    """Options flow: settings, partner account, official API keys."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._config_entry = config_entry
@@ -288,6 +336,11 @@ class OrionSleepOptionsFlow(OptionsFlow):
         options = ["settings", "link_partner"]
         if self._config_entry.data.get(CONF_PARTNER):
             options.append("remove_partner")
+        options.append("official_key")
+        if self._config_entry.data.get(CONF_OFFICIAL_API_KEY):
+            options += ["remove_official_key", "official_partner_key"]
+            if self._config_entry.data.get(CONF_OFFICIAL_PARTNER_API_KEY):
+                options.append("remove_official_partner_key")
         return self.async_show_menu(step_id="init", menu_options=options)
 
     async def async_step_settings(
@@ -453,3 +506,118 @@ class OrionSleepOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="remove_partner", data_schema=vol.Schema({})
         )
+
+    # ── Official API keys ─────────────────────────────────────────────
+
+    async def async_step_official_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add or replace the owner's official API key."""
+        return await self._async_key_step(
+            "official_key", CONF_OFFICIAL_API_KEY, user_input
+        )
+
+    async def async_step_official_partner_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Add or replace the partner's official API key."""
+        return await self._async_key_step(
+            "official_partner_key", CONF_OFFICIAL_PARTNER_API_KEY, user_input
+        )
+
+    async def async_step_remove_official_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Go back to the app API. The partner key is of no use without this one."""
+        if user_input is None:
+            return self.async_show_form(
+                step_id="remove_official_key", data_schema=vol.Schema({})
+            )
+        return await self._async_store_keys(
+            {CONF_OFFICIAL_API_KEY: None, CONF_OFFICIAL_PARTNER_API_KEY: None}
+        )
+
+    async def async_step_remove_official_partner_key(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Forget the partner's official API key."""
+        if user_input is None:
+            return self.async_show_form(
+                step_id="remove_official_partner_key", data_schema=vol.Schema({})
+            )
+        return await self._async_store_keys({CONF_OFFICIAL_PARTNER_API_KEY: None})
+
+    async def _async_key_step(
+        self, step_id: str, field: str, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            key = user_input["api_key"].strip()
+            error = await self._async_check_key(key, field)
+            if error is None:
+                return await self._async_store_keys({field: key})
+            errors["base"] = error
+        return self.async_show_form(
+            step_id=step_id, data_schema=_OFFICIAL_KEY_SCHEMA, errors=errors
+        )
+
+    async def _async_store_keys(self, changes: dict[str, str | None]) -> ConfigFlowResult:
+        """Write the keys to entry.data (None removes one) and reload."""
+        data = {**self._config_entry.data, **changes}
+        for field, value in changes.items():
+            if value is None:
+                data.pop(field)
+        self.hass.config_entries.async_update_entry(self._config_entry, data=data)
+        # As for the partner account: a data-only change does not reload by itself.
+        await self.hass.config_entries.async_reload(self._config_entry.entry_id)
+        return self.async_create_entry(title="", data=dict(self._config_entry.options))
+
+    async def _async_check_key(self, key: str, field: str) -> str | None:
+        """Try the key with one read. Returns an error name, or None if it fits."""
+        if not looks_like_key(key):
+            return "invalid_key_format"
+        is_partner = field == CONF_OFFICIAL_PARTNER_API_KEY
+        other_field = CONF_OFFICIAL_API_KEY if is_partner else CONF_OFFICIAL_PARTNER_API_KEY
+        if key == self._config_entry.data.get(other_field):
+            return "same_account"
+
+        client = OfficialApiClient(async_get_clientsession(self.hass), key)
+        try:
+            payload = await client.get_devices()
+            seen = {d.get("id") for d in normalize_devices(payload)}
+        except (OfficialApiError, UnexpectedShape) as err:
+            return next(name for cls, name in _OFFICIAL_ERRORS if isinstance(err, cls))
+
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        loaded = {d["id"] for d in coordinator.devices} if coordinator else set()
+        if loaded and not is_partner:
+            # Every bed in use must be there, or its entities would go dead.
+            if not loaded <= seen:
+                return "bed_not_found"
+        elif not (loaded or self._registered_ids()) & seen:
+            return "bed_not_found"
+
+        if coordinator is None:
+            return None
+        owner_id = account_id(payload)
+        if is_partner:
+            official = coordinator.official
+            if official and owner_id and owner_id == official.user_id:
+                return "same_account"
+        elif coordinator.user_id in other_account_ids(payload):
+            # The signed-in app user is listed as somebody else, so this key
+            # belongs to another person on the bed.
+            return "wrong_account"
+        return None
+
+    def _registered_ids(self) -> set[str]:
+        """Bed ids known from earlier runs, for when the entry is not loaded."""
+        devices = dr.async_entries_for_config_entry(
+            dr.async_get(self.hass), self._config_entry.entry_id
+        )
+        return {
+            identifier
+            for device in devices
+            for domain, identifier in device.identifiers
+            if domain == DOMAIN
+        }

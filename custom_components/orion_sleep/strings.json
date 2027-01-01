@@ -53,7 +53,11 @@
         "menu_options": {
           "settings": "Settings (polling, insights days)",
           "link_partner": "Link partner account",
-          "remove_partner": "Remove partner account"
+          "remove_partner": "Remove partner account",
+          "official_key": "Add or replace official Orion API key",
+          "remove_official_key": "Remove official Orion API key",
+          "official_partner_key": "Add or replace partner's official API key",
+          "remove_official_partner_key": "Remove partner's official API key"
         }
       },
       "settings": {
@@ -86,12 +90,40 @@
       "remove_partner": {
         "title": "Remove Partner Account",
         "description": "Unlink the partner account. Their side's sleep stats will stop updating."
+      },
+      "official_key": {
+        "title": "Official Orion API Key",
+        "description": "With your personal key, all readings come from Orion's official API. Controls keep using your Orion login. Create a key at docs.orionsleep.com/api-keys, signed in to the same Orion account as this integration.",
+        "data": { "api_key": "API key" },
+        "data_description": { "api_key": "Starts with os_" }
+      },
+      "remove_official_key": {
+        "title": "Remove Official API Key",
+        "description": "Go back to reading through your Orion login. The partner's official key, if any, is removed too. This does not revoke the keys at Orion."
+      },
+      "official_partner_key": {
+        "title": "Partner's Official API Key",
+        "description": "Your key only covers your own sleep. A key from your partner's Orion account adds the sleep stats for their side.",
+        "data": { "api_key": "Partner's API key" },
+        "data_description": { "api_key": "Starts with os_" }
+      },
+      "remove_official_partner_key": {
+        "title": "Remove Partner's Official API Key",
+        "description": "Their side's sleep stats will stop updating, unless their Orion account is linked as well. This does not revoke the key at Orion."
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to Orion Sleep API",
       "invalid_code": "Invalid verification code",
       "invalid_phone": "Phone number must be 11 digits including the leading 1 (e.g. 15551234567).",
+      "invalid_key_format": "That is not an official Orion API key. Keys start with os_ and contain no spaces.",
+      "invalid_api_key": "Orion refused this key. It may be mistyped, revoked or expired.",
+      "key_forbidden": "The key works, but its account may not list its beds.",
+      "rate_limited": "Orion received too many requests for this account. Wait a minute and try again.",
+      "api_unavailable": "The official API is unavailable right now, or not yet open to this account.",
+      "bed_not_found": "This key's account does not have the bed that is set up here.",
+      "wrong_account": "This key belongs to another person on the bed. Use a key from the account this integration is signed in to.",
+      "same_account": "Your key and your partner's key must come from different Orion accounts.",
       "unknown": "An unexpected error occurred"
     }
   },
@@ -99,6 +131,14 @@
     "partner_reauth": {
       "title": "Orion partner account needs re-linking",
       "description": "The linked partner Orion account can no longer authenticate. Re-link it from Settings > Devices & Services > Orion Sleep > Configure > Link partner account."
+    },
+    "official_key_invalid": {
+      "title": "Orion refused the official API key",
+      "description": "The key was revoked or has expired, so bed readings are unavailable. Your Orion login is not affected. Go to Settings > Devices & Services > Orion Sleep > Configure to replace the key, or remove it to read through your Orion login again."
+    },
+    "official_partner_key_invalid": {
+      "title": "Orion refused the partner's official API key",
+      "description": "The key was revoked or has expired, so the partner's sleep stats are unavailable. Replace or remove it from Settings > Devices & Services > Orion Sleep > Configure."
     }
   },
   "entity": {

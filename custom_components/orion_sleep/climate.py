@@ -65,6 +65,7 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     conversion applies.
     """
 
+    _official_source = "live"
     _attr_hvac_modes = [HVACMode.HEAT_COOL, HVACMode.OFF]
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -139,7 +140,7 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
             on=True if turn_on else None,
             temp=temp,
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Turn the zone on (HEAT_COOL) or off (OFF)."""
@@ -148,18 +149,18 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
             self._zone_id,
             on=(hvac_mode == HVACMode.HEAT_COOL),
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control()
 
     async def async_turn_on(self) -> None:
         """Turn this zone on."""
         await self.coordinator.api_client.update_live_device_zone(
             self._serial, self._zone_id, on=True
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control()
 
     async def async_turn_off(self) -> None:
         """Turn this zone off."""
         await self.coordinator.api_client.update_live_device_zone(
             self._serial, self._zone_id, on=False
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control()

@@ -19,6 +19,8 @@ from .const import (
     CONF_ACCESS_TOKEN,
     CONF_EXPIRES_AT,
     CONF_INSIGHTS_DAYS,
+    CONF_OFFICIAL_API_KEY,
+    CONF_OFFICIAL_PARTNER_API_KEY,
     CONF_PARTNER,
     CONF_REFRESH_TOKEN,
     CONF_SCAN_INTERVAL,
@@ -26,6 +28,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
+from .official_reader import OfficialReader
 from .websocket import OrionWebSocketManager, OrionWsState
 
 _LOGGER = logging.getLogger(__name__)
@@ -92,8 +95,21 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
             on_state_change=self._handle_ws_state,
         )
 
+        # With an official API key, everything is read from that API instead
+        # and the WebSocket above is never started.
+        self.official: OfficialReader | None = None
+        if api_key := config_entry.data.get(CONF_OFFICIAL_API_KEY):
+            self.official = OfficialReader(
+                hass,
+                self,
+                api_key,
+                config_entry.data.get(CONF_OFFICIAL_PARTNER_API_KEY),
+            )
+
     async def _async_setup(self) -> None:
         """Load one-time data: user profile, device list."""
+        if self.official:
+            return
         try:
             self.user = await self.api_client.get_current_user()
             self.user_id = self.user.get("id", "")
@@ -107,6 +123,8 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_update_data(self) -> dict:
         """Poll mutable state."""
+        if self.official:
+            return await self.official.async_refresh()
         try:
             await self.api_client.ensure_valid_token()
         except OrionAuthError as err:
@@ -189,35 +207,41 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         except (OrionApiError, OrionConnectionError) as err:
             _LOGGER.warning("Failed to fetch insights: %s", err)
 
-        # Partner insights — best-effort, never breaks the primary poll.
-        if self._partner_client is not None:
-            try:
-                await self._partner_client.ensure_valid_token()
-                data["insights_partner"] = await self._partner_client.get_insights(
-                    days=insights_days
-                )
-                ir.async_delete_issue(self.hass, DOMAIN, "partner_reauth")
-            except OrionAuthError:
-                data["insights_partner"] = {}
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    "partner_reauth",
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.ERROR,
-                    translation_key="partner_reauth",
-                )
-                _LOGGER.warning(
-                    "Orion partner account auth failed; re-link it from the "
-                    "integration's Configure menu"
-                )
-            except (OrionApiError, OrionConnectionError) as err:
-                _LOGGER.warning("Failed to fetch partner insights: %s", err)
-                data["insights_partner"] = (self.data or {}).get(
-                    "insights_partner", {}
-                )
-
+        await self.async_read_partner_insights(data)
         return data
+
+    async def async_read_partner_insights(self, data: dict) -> None:
+        """Partner insights — best-effort, never breaks the primary poll."""
+        if self._partner_client is None:
+            return
+        insights_days = self.config_entry.options.get(
+            CONF_INSIGHTS_DAYS, DEFAULT_INSIGHTS_DAYS
+        )
+        try:
+            await self._partner_client.ensure_valid_token()
+            data["insights_partner"] = await self._partner_client.get_insights(
+                days=insights_days
+            )
+            ir.async_delete_issue(self.hass, DOMAIN, "partner_reauth")
+        except OrionAuthError:
+            data["insights_partner"] = {}
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                "partner_reauth",
+                is_fixable=False,
+                severity=ir.IssueSeverity.ERROR,
+                translation_key="partner_reauth",
+            )
+            _LOGGER.warning(
+                "Orion partner account auth failed; re-link it from the "
+                "integration's Configure menu"
+            )
+        except (OrionApiError, OrionConnectionError) as err:
+            _LOGGER.warning("Failed to fetch partner insights: %s", err)
+            data["insights_partner"] = (self.data or {}).get(
+                "insights_partner", {}
+            )
 
     def _build_partner_client(self, partner: dict) -> OrionApiClient:
         """Create the partner insights client from a stored partner block."""
@@ -277,7 +301,39 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         """Get today's sleep schedule for the current user."""
         schedules = (self.data or {}).get("schedules", {})
         today = schedules.get("today_sleep_schedule", {})
+        if self.official:
+            return today.get(self.official.user_id)
         return today.get(self.user_id)
+
+    async def async_get_schedule_day(self) -> int | None:
+        """Today's day number, as the app API wants it in schedule writes."""
+        schedule = self.get_today_schedule()
+        if self.official:
+            # Official schedules carry no such number, so ask the app API.
+            schedules = await self.api_client.get_sleep_schedules()
+            schedule = (schedules.get("today_sleep_schedule") or {}).get(self.user_id)
+        return (schedule or {}).get("day")
+
+    async def async_refresh_after_control(self, live_only: bool = True) -> None:
+        """Bring state up to date after a command.
+
+        ``live_only`` is for commands to the bed itself. Away mode and the
+        schedule are not part of live state and need a full refresh.
+        """
+        if self.official and live_only:
+            await self.official.async_after_control()
+            return
+        await self.async_request_refresh()
+        if self.official:
+            # The command went to the app API. Read once more after the
+            # debouncer's cooldown, in case the official API was still behind.
+            await self.async_request_refresh()
+
+    def is_source_available(self, source: str | None, device_id: str) -> bool:
+        """False when the official API cannot currently supply ``source``."""
+        if self.official is None or source is None:
+            return True
+        return self.official.is_available(source, device_id)
 
     def get_all_schedules(self) -> list[dict]:
         """Get all schedule entries for the current user."""
@@ -351,15 +407,27 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         _LOGGER.debug("Orion WS %s -> %s", serial, state)
 
     def ws_state(self, serial: str) -> str:
-        """Return the current WS state for a device (for diagnostics)."""
+        """Return the live-connection state for a device (for diagnostics)."""
+        if self.official:
+            return self.official.connection_state(self._device_id_for(serial))
         return self._ws_manager.state(serial)
 
     def ws_last_message_at(self, serial: str) -> float:
-        """Monotonic timestamp of the most recent WS frame, or 0."""
+        """Monotonic timestamp of the most recent live data, or 0."""
+        if self.official:
+            return self.official.last_read_at(self._device_id_for(serial))
         return self._ws_manager.last_message_at(serial)
+
+    def _device_id_for(self, serial: str) -> str | None:
+        return next(
+            (d.get("id") for d in self.devices if d.get("serial_number") == serial),
+            None,
+        )
 
     async def async_shutdown(self) -> None:
         """Stop the WS manager before the coordinator is disposed."""
+        if self.official:
+            self.official.async_stop()
         await self._ws_manager.async_stop()
         await super().async_shutdown()
 
@@ -470,6 +538,8 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         ``400 "User has no previous device to return to"`` when the user
         was already present.
         """
+        if self.official and self.official.is_away is not None:
+            return self.official.is_away
         for device in self.devices:
             if device.get("id") != device_id:
                 continue

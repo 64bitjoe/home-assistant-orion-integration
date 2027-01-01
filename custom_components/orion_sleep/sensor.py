@@ -390,6 +390,7 @@ async def async_setup_entry(
 class OrionZoneInsightSensor(OrionBaseEntity, SensorEntity):
     """Per-zone sleep-insight sensor (reads that zone's latest session)."""
 
+    _official_source = "insights"
     entity_description: OrionSensorEntityDescription
 
     def __init__(
@@ -423,6 +424,7 @@ class OrionZoneInsightSensor(OrionBaseEntity, SensorEntity):
 class OrionSleepScoreSensor(OrionBaseEntity, SensorEntity):
     """Device-level sleep score from the insights overview (daily aggregate)."""
 
+    _official_source = "insights"
     _attr_translation_key = "sleep_score"
     _attr_native_unit_of_measurement = "points"
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -453,6 +455,7 @@ class OrionSleepScoreSensor(OrionBaseEntity, SensorEntity):
 class OrionScheduleSensorEntity(OrionBaseEntity, SensorEntity):
     """Sensor entity for Orion Sleep schedule data."""
 
+    _official_source = "schedules"
     entity_description: OrionSensorEntityDescription
 
     def __init__(
@@ -493,6 +496,7 @@ class OrionCurrentTempOffsetSensor(OrionBaseEntity, SensorEntity):
     accurate non-linear conversion.
     """
 
+    _official_source = "live"
     _attr_translation_key = "current_temp_offset"
     _attr_icon = "mdi:thermometer"
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -512,6 +516,11 @@ class OrionCurrentTempOffsetSensor(OrionBaseEntity, SensorEntity):
     @property
     def native_value(self) -> float | None:
         """Return the current measured temperature offset for this zone."""
+        if self.coordinator.official:
+            # Official sessions carry no temperatures; the bed's own reading does.
+            return self._celsius_to_offset(
+                self.coordinator.zone_measured_temp(self._device_id, self._zone_id)
+            )
         session = self.coordinator.get_latest_session_for_zone(self._zone_id)
         if not session:
             return None
@@ -573,6 +582,7 @@ class OrionWebSocketStateSensor(OrionBaseEntity, SensorEntity):
 class _OrionLiveSensorBase(OrionBaseEntity, SensorEntity):
     """Shared plumbing for per-topper-sensor live entities."""
 
+    _official_source = "live"
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(
@@ -590,7 +600,8 @@ class _OrionLiveSensorBase(OrionBaseEntity, SensorEntity):
     def available(self) -> bool:
         # Available whenever we've seen any live frame for this device.
         return (
-            self.coordinator.sensor_status_text(self._device_id, self._sensor_name)
+            self._is_source_available()
+            and self.coordinator.sensor_status_text(self._device_id, self._sensor_name)
             is not None
         )
 
@@ -689,6 +700,7 @@ class OrionSensorStatusTextSensor(_OrionLiveSensorBase):
 class OrionFirmwareSensor(OrionBaseEntity, SensorEntity):
     """Diagnostic: control-board firmware version (interface board + per-sensor as attrs)."""
 
+    _official_source = "live"
     _attr_translation_key = "firmware_version"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_icon = "mdi:chip"
@@ -721,6 +733,7 @@ class OrionFirmwareSensor(OrionBaseEntity, SensorEntity):
 class OrionWifiSignalSensor(OrionBaseEntity, SensorEntity):
     """Diagnostic: Wi-Fi signal strength (SSID/IP/MAC/uptime as attributes)."""
 
+    _official_source = "live"
     _attr_translation_key = "wifi_signal"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = SensorDeviceClass.SIGNAL_STRENGTH

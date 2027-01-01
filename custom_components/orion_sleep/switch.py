@@ -47,6 +47,7 @@ class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
     `GET /v1/devices`.
     """
 
+    _official_source = "live"
     _attr_translation_key = "power"
     _attr_icon = "mdi:power"
 
@@ -84,7 +85,7 @@ class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
             device_serial=serial,
             zones=[{"id": zid, "on": on} for zid in zone_ids],
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control()
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the device via PUT /v1/devices/{serial}/live."""
@@ -115,6 +116,7 @@ class OrionAwayModeSwitch(OrionBaseEntity, SwitchEntity):
     results in a no-op toggle.
     """
 
+    _official_source = "away"
     _attr_translation_key = "away_mode"
     _attr_icon = "mdi:home-export-outline"
 
@@ -156,7 +158,7 @@ class OrionAwayModeSwitch(OrionBaseEntity, SwitchEntity):
                 )
             else:
                 raise
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control(live_only=False)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable away mode (mark user as away, device stops)."""
@@ -175,6 +177,7 @@ class OrionScheduleSwitch(OrionBaseEntity, SwitchEntity):
     whether today's schedule has bedtime_is_active set.
     """
 
+    _official_source = "schedules"
     _attr_translation_key = "sleep_schedule"
     _attr_icon = "mdi:calendar-clock"
 
@@ -199,11 +202,11 @@ class OrionScheduleSwitch(OrionBaseEntity, SwitchEntity):
         await self.coordinator.api_client.update_sleep_schedule(
             {"enabled": True}, action="enable"
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control(live_only=False)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable the sleep schedule."""
         await self.coordinator.api_client.update_sleep_schedule(
             {"enabled": False}, action="disable"
         )
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_refresh_after_control(live_only=False)

@@ -9,9 +9,12 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
+from .const import CONF_OFFICIAL_API_KEY, CONF_OFFICIAL_PARTNER_API_KEY
 from .coordinator import OrionDataUpdateCoordinator
 
 TO_REDACT = {
+    CONF_OFFICIAL_API_KEY,
+    CONF_OFFICIAL_PARTNER_API_KEY,
     "access_token",
     "refresh_token",
     "email",
@@ -32,6 +35,15 @@ TO_REDACT = {
     "mac",
     # SSID (appears as `name` inside status.network but redacted above too).
 }
+
+
+def _hide_id_keys(data: Any, ids: dict[str, str]) -> Any:
+    """Replace ids used as dictionary keys, which async_redact_data leaves."""
+    if isinstance(data, dict):
+        return {ids.get(k, k): _hide_id_keys(v, ids) for k, v in data.items()}
+    if isinstance(data, list):
+        return [_hide_id_keys(v, ids) for v in data]
+    return data
 
 
 async def async_get_config_entry_diagnostics(
@@ -58,7 +70,7 @@ async def async_get_config_entry_diagnostics(
             }
         )
 
-    return {
+    result = {
         "config_entry_data": async_redact_data(dict(entry.data), TO_REDACT),
         "config_entry_options": dict(entry.options),
         "coordinator_data": async_redact_data(coordinator.data or {}, TO_REDACT),
@@ -67,3 +79,14 @@ async def async_get_config_entry_diagnostics(
         "user": async_redact_data(coordinator.user, TO_REDACT),
         "websocket": async_redact_data(websocket_summary, TO_REDACT),
     }
+    if coordinator.official:
+        schedules = (coordinator.data or {}).get("schedules") or {}
+        people = sorted({u for part in schedules.values() for u in part})
+        ids = {u: f"**REDACTED** user {n}" for n, u in enumerate(people, 1)}
+        ids |= {
+            d: f"**REDACTED** bed {n}"
+            for n, d in enumerate(coordinator.live_devices, 1)
+        }
+        result = _hide_id_keys(result, ids)
+        result["reads_from"] = "official API"
+    return result
