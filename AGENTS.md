@@ -17,7 +17,10 @@ home-assistant-orion-integration/
 │       ├── __init__.py                # async_setup_entry / async_unload_entry
 │       ├── manifest.json              # HA integration manifest (v1.2.0)
 │       ├── const.py                   # DOMAIN, config keys, defaults, temp lookup table
-│       ├── api.py                     # Async aiohttp API client
+│       ├── api.py                     # Async aiohttp API client (app API)
+│       ├── official_api.py            # Read-only client for the official API (api.orionsleep.com)
+│       ├── official_normalize.py      # Official answers -> app-API shapes (stdlib only)
+│       ├── official_reader.py         # Polling, availability and repair issues in official mode
 │       ├── coordinator.py             # DataUpdateCoordinator + data helpers
 │       ├── config_flow.py             # Three-step auth flow + options flow
 │       ├── entity.py                  # Base entity with DeviceInfo + temp conversion helpers
@@ -141,6 +144,18 @@ https://api1.orionbed.com
   - `led_brightness(device_id)` — live `led_brightness` (LED Brightness number)
   - `zone_thermal_state(device_id, zone_id)` — measured `status.zones[].thermal_state` (climate HVAC action)
   - `util.latest_session_for_zone(insights_data, zone_id)` — pure selector used by the coordinator
+
+### Official API mode
+
+`entry.data[CONF_OFFICIAL_API_KEY]` selects the mode when the coordinator is built (`coordinator.official` is an `OfficialReader` or `None`). Without it nothing official runs. Adding, replacing or removing a key in the options flow reloads the entry.
+
+- **Reads** come from `https://api.orionsleep.com` (docs: https://docs.orionsleep.com/api): `/v1/devices`, `/v1/devices/{id}` (UUID, **not** serial), `/v1/sleep-configuration`, `/v1/schedules`, `/v1/insights?granularity=day&count=N&include_all_sessions=true`. Limit: 120 requests/minute per account.
+- **Writes** stay on the app API. Commands to the bed call `coordinator.async_refresh_after_control()`. Schedule writes ask the app API for today's `day` number, because official schedules have none.
+- **Two rhythms**: live every 15 s, the rest at `scan_interval` (earlier after a temporary failure). Live reads must only call `async_update_listeners()`; `async_set_updated_data()` restarts the coordinator's timer and would starve the slow refresh.
+- **Availability**: each entity names what it needs in `_official_source`. A failing source keeps its last value for 120 s (live) or three polling intervals (others), then its entities become unavailable. A 401 makes all of them unavailable at once, raises `official_key_invalid_<entry_id>` and never starts the app re-login.
+- **Partner**: insights only cover the key's own account. The other side uses `CONF_OFFICIAL_PARTNER_API_KEY`, else the linked app account.
+- **Dates**: the API's "today" is Pacific time, so for beds further east the request carries an `anchor` with the bed's own date.
+- **Secrets**: errors and logs name neither key, body nor device id. `official_normalize.py` copies only the fields entities need; add new fields there, and check `diagnostics.py` when they can identify someone.
 
 ### Data Flow
 
@@ -283,6 +298,13 @@ binary sensor. Built via the optional `zone_id` on `OrionBaseEntity` +
 | `update_sleep_schedule(schedule_data, action)` | `PUT /v1/sleep-schedules` | **Unverified** for enable/disable action |
 
 ## Testing
+
+Unit and Home Assistant tests (`tests/ha/` is skipped when Home Assistant is not installed):
+```bash
+pip install pytest-homeassistant-custom-component
+python -m pytest tests -q
+```
+`tests/ha/identity_e53404d.json` lists every entity, device and state as the integration produced them before official mode existed. A difference there means a user's entities would change.
 
 Run `orion_info.py` to verify API connectivity and response shapes:
 ```bash

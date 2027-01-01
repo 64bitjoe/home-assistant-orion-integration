@@ -73,6 +73,18 @@ Sleep metrics are per Orion account, so a second person with their **own** Orion
 
 This is **stats only** — all control (climate, power, schedule) stays on your primary account. Remove the partner anytime via **Configure > Remove partner account**. If the partner login expires, you'll get a repair notification to re-link it.
 
+### Official Orion API key (optional)
+
+Orion offers an official API with personal keys. Add one under **Settings > Devices & Services > Orion Sleep > Configure > Add or replace official Orion API key** and all readings come from that API. Create the key at [docs.orionsleep.com/api-keys](https://docs.orionsleep.com/api-keys), signed in to the same Orion account as this integration.
+
+- **Controls still use your Orion login**, so that login stays necessary. A command is followed by an immediate new reading.
+- Live state is read every 15 seconds (instead of the WebSocket); schedules and sleep stats at the polling interval.
+- Entities, their ids and your history stay the same. **Current Temperature Offset** then follows the bed's live measured temperature, and **Live Connection** shows whether the 15-second readings succeed.
+- A key only covers its own account's sleep stats. Add a second key with **Add or replace partner's official API key**; a linked partner account (above) also keeps working.
+- If Orion refuses the key, readings become unavailable and a repair notice appears. Replace the key, or remove it to go straight back to the normal mode.
+
+Keys are stored with the integration's other credentials in Home Assistant, unencrypted, and are left out of diagnostics and logs.
+
 ## Real-time updates
 
 In addition to the REST poll, the integration opens one WebSocket per device to `wss://live.api1.orionbed.com/device/<serial_number>` and merges every `live_device.snapshot` / `live_device.update` frame into the coordinator state. This means:
@@ -82,7 +94,7 @@ In addition to the REST poll, the integration opens one WebSocket per device to 
 - Occupancy binary sensors follow the topper's own classification, which can take ~30 s to 1 minute to decide someone has sat down or left. The underlying vitals still update in realtime.
 - The integration will gracefully reconnect with exponential backoff if the stream drops, and automatically refresh the JWT before reconnecting on 401.
 
-The live connection is fully automatic — there is no option to disable it today. Its health is exposed by the **Live Connection** diagnostic sensor per device.
+The live connection is fully automatic; it is only replaced (by 15-second polling) when an [official API key](#official-orion-api-key-optional) is set. Its health is exposed by the **Live Connection** diagnostic sensor per device.
 
 ## Entities
 
