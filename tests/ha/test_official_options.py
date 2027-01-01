@@ -242,9 +242,28 @@ async def test_key_can_be_checked_while_the_entry_is_not_loaded(hass, clouds):
     assert result["type"] is FlowResultType.CREATE_ENTRY
 
 
-async def test_new_app_login_keeps_the_keys(hass, clouds):
-    entry = make_entry(hass, official_api_key=KEY, official_partner_api_key=PARTNER_KEY)
+LINKED_PARTNER = {
+    "auth_method": "email",
+    "auth_value": "partner@example.com",
+    "access_token": "p-access",
+    "refresh_token": "p-refresh",
+    "expires_at": 9e12,
+}
+
+
+@pytest.mark.parametrize(
+    "linked",
+    [
+        {"official_api_key": KEY, "official_partner_api_key": PARTNER_KEY},
+        {"official_api_key": KEY, "partner": LINKED_PARTNER},
+        {"partner": LINKED_PARTNER},
+        {},
+    ],
+)
+async def test_new_app_login_keeps_keys_and_partner(hass, clouds, linked):
+    entry = make_entry(hass, **linked)
     await setup(hass, entry)
+    before = dict(entry.data)
     answer = clouds.app
 
     async def app(method, url, data):
@@ -264,6 +283,5 @@ async def test_new_app_login_keeps_the_keys(hass, clouds):
     )
     await hass.async_block_till_done()
     assert flow["reason"] == "reauth_successful"
-    assert entry.data["access_token"] == "n"
-    assert entry.data["official_api_key"] == KEY
-    assert entry.data["official_partner_api_key"] == PARTNER_KEY
+    new_login = {"access_token": "n", "refresh_token": "n", "expires_at": 9e12}
+    assert entry.data == {**before, **new_login}

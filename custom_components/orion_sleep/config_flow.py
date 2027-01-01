@@ -232,8 +232,12 @@ class OrionSleepConfigFlow(ConfigFlow, domain=DOMAIN):
                 }
 
                 if self._reauth_entry:
-                    # A new app login must not drop the official API keys.
-                    for key in (CONF_OFFICIAL_API_KEY, CONF_OFFICIAL_PARTNER_API_KEY):
+                    # It is the same account again, so keep what was added to it.
+                    for key in (
+                        CONF_PARTNER,
+                        CONF_OFFICIAL_API_KEY,
+                        CONF_OFFICIAL_PARTNER_API_KEY,
+                    ):
                         if key in self._reauth_entry.data:
                             data[key] = self._reauth_entry.data[key]
                     self.hass.config_entries.async_update_entry(
