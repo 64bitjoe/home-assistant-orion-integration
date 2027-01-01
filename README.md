@@ -77,7 +77,8 @@ This is **stats only** — all control (climate, power, schedule) stays on your 
 
 Orion offers an official API with personal keys. Add one under **Settings > Devices & Services > Orion Sleep > Configure > Add or replace official Orion API key** and all readings come from that API. Create the key at [docs.orionsleep.com/api-keys](https://docs.orionsleep.com/api-keys), signed in to the same Orion account as this integration.
 
-- **Controls still use your Orion login**, so that login stays necessary. If Orion ends it, Home Assistant asks you to sign in again. A command is followed by an immediate new reading.
+- **Controls still use your Orion login**, so that login stays necessary. If Orion ends it, Home Assistant asks you to sign in again. A command is followed by an immediate new reading in the background; if that takes longer than about 5 seconds or fails, the control shows *unknown* until the next good reading.
+- Setting a temperature always switches that side on.
 - Controls also keep working while the official API is down or refuses the key. Their state then shows as *unknown*; turn on/off and setting a value work, toggling does not.
 - The schedule sensors show tonight's schedule from the official API. The four temperature-offset sliders and the **Sleep Schedule** switch show the weekly schedule of the Orion app, because that is what they change.
 - Live state is read every 15 seconds (instead of the WebSocket); schedules and sleep stats at the polling interval.

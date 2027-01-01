@@ -85,6 +85,8 @@ async def call(hass, domain, service, entity_id, **data):
     await hass.services.async_call(
         domain, service, {"entity_id": entity_id, **data}, blocking=True
     )
+    # With an official key, the result is read in the background.
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 # ── Without a key ─────────────────────────────────────────────────────
@@ -299,7 +301,11 @@ async def test_control_uses_app_api_then_refreshes_live(hass, clouds, freezer):
     clouds.live["zones"][0]["temp"] = 30.5
     await call(hass, "climate", "set_temperature", CLIMATE_A, temperature=30.5)
     assert clouds.app_calls() == [
-        ("PUT", f"app:/v1/devices/{fx.SERIAL}/live/zones/zone_a", {"temp": 30.5})
+        (
+            "PUT",
+            f"app:/v1/devices/{fx.SERIAL}/live/zones/zone_a",
+            {"on": True, "temp": 30.5},
+        )
     ]
     assert hass.states.get(CLIMATE_A).attributes["temperature"] == 30.5
     assert len(clouds.official_calls()) == 1  # live only

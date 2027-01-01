@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime, timedelta
 from time import monotonic
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from homeassistant.core import HassJob, HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -59,11 +58,14 @@ _T = TypeVar("_T")
 LIVE_INTERVAL = timedelta(seconds=15)
 # Live values older than this are no longer shown while reads fail.
 LIVE_MAX_AGE = 120.0
-# A command may only build on a live value that is at most this old.
-LIVE_CONFIRMED_AGE = 45.0
-# Two quick commands share one extra read; each burst also gets a second read
-# this long afterwards, in case the first came before the bed had reacted.
-CONTROL_COOLDOWN = 3.0
+# Each command is followed by a read at once, and by a second one this long after
+# it, in case the first came before the bed had reacted. Commands given in the
+# meantime share that second read. Live state, and everything else.
+LIVE_COOLDOWN = 3.0
+FULL_COOLDOWN = 10.0
+# How long a control may show the state from before a command while the new one
+# is being read. After this it shows "unknown" instead.
+PUBLISH_GRACE = 5.0
 # First retry after a temporary failure; doubles up to the polling interval.
 RETRY_DELAY = 60.0
 # One 401 can be a hiccup at Orion. A key counts as refused when a retry after
@@ -98,6 +100,63 @@ _APP_ERRORS = (
 API_TIME_ZONE = "America/Los_Angeles"
 
 
+class _ReadsAfterCommand:
+    """Runs one kind of read after commands, in the background, one at a time."""
+
+    def __init__(
+        self,
+        reader: OfficialReader,
+        function: Callable[[], Awaitable[None]],
+        cooldown: float,
+    ) -> None:
+        self._reader = reader
+        self._function = function
+        self._cooldown = cooldown
+        self._due = 0
+        self._unsub_cooldown: Callable[[], None] | None = None
+        self.is_running = False
+
+    @callback
+    def async_request(self) -> None:
+        # A read that is running now may have begun before the command.
+        self._due = 2
+        self._async_run_next()
+
+    @callback
+    def async_stop(self) -> None:
+        self._due = 0
+        if self._unsub_cooldown is not None:
+            self._unsub_cooldown()
+            self._unsub_cooldown = None
+
+    @callback
+    def _async_run_next(self, _now: datetime | None = None) -> None:
+        if _now is not None:
+            self._unsub_cooldown = None
+        if not self._due or self.is_running or self._unsub_cooldown is not None:
+            return
+        self._due -= 1
+        self.is_running = True
+        self._reader.async_create_task(self._run(), "orion_sleep read after command")
+
+    async def _run(self) -> None:
+        commands = self._reader.commands
+        try:
+            await self._function()
+        except Exception:
+            _LOGGER.exception("Reading the Orion state after a command failed")
+        finally:
+            self.is_running = False
+        if self._reader.is_stopped:
+            return
+        self._unsub_cooldown = async_call_later(
+            self._reader.hass,
+            self._cooldown,
+            HassJob(self._async_run_next, cancel_on_shutdown=True),
+        )
+        self._reader.async_read_after_command_done(commands)
+
+
 class OfficialReader:
     """Reads the official API on behalf of one coordinator."""
 
@@ -108,7 +167,7 @@ class OfficialReader:
         api_key: str,
         partner_key: str | None,
     ) -> None:
-        self._hass = hass
+        self.hass = hass
         self._coordinator = coordinator
         self._entry = coordinator.config_entry
         session = async_get_clientsession(hass)
@@ -132,6 +191,19 @@ class OfficialReader:
         self._read_at: dict[str, float] = {}
         self._failing_since: dict[str, float] = {}
 
+        # Which readings are older than a command. Counted instead of timed:
+        # a read only counts as newer if it began after the app had accepted
+        # the command. ``_commanded`` has the last command for each thing that
+        # commands change, ``_commands_before`` the count when a read began.
+        self.commands = 0
+        self._commanded: dict[str, int] = {}
+        self._commands_before: dict[str, int] = {}
+        self._unsub_grace: Callable[[], None] | None = None
+
+        # Today's schedule in the app API. Not in the coordinator's data, which
+        # is only replaced at the end of a refresh.
+        self.app_schedule: dict = {}
+
         # Set while a slow refresh runs into something worth retrying soon.
         self._retry_wanted = False
         self._retry_after = 0.0
@@ -139,12 +211,11 @@ class OfficialReader:
 
         self._live_lock = asyncio.Lock()
         self._unsub_live: Callable[[], None] | None = None
-        self._after_control: Debouncer = Debouncer(
-            hass,
-            _LOGGER,
-            cooldown=CONTROL_COOLDOWN,
-            immediate=True,
-            function=self.async_poll_live,
+        self._live_after_command = _ReadsAfterCommand(
+            self, self.async_poll_live, LIVE_COOLDOWN
+        )
+        self._full_after_command = _ReadsAfterCommand(
+            self, coordinator.async_refresh, FULL_COOLDOWN
         )
 
     # ── Lifecycle ─────────────────────────────────────────────────────
@@ -154,7 +225,7 @@ class OfficialReader:
         """Start live polling. Call once the entry is set up."""
         if self._unsub_live is None and not self._entry.pref_disable_polling:
             self._unsub_live = async_track_time_interval(
-                self._hass, self._on_live_tick, LIVE_INTERVAL, cancel_on_shutdown=True
+                self.hass, self._on_live_tick, LIVE_INTERVAL, cancel_on_shutdown=True
             )
 
     @callback
@@ -169,9 +240,20 @@ class OfficialReader:
             self._unsub_live()
             self._unsub_live = None
         self._cancel_key_retry()
-        self._after_control.async_shutdown()
+        self._live_after_command.async_stop()
+        self._full_after_command.async_stop()
+        self._end_grace()
         self._set_issue("official_key_invalid", False)
         self._set_issue("official_partner_key_invalid", False)
+
+    @property
+    def is_stopped(self) -> bool:
+        return self._stopped
+
+    @callback
+    def async_create_task(self, target: Coroutine[Any, Any, None], name: str) -> None:
+        """Run in the background; cancelled when the entry is unloaded."""
+        self._entry.async_create_background_task(self.hass, target, name)
 
     # ── Live state ────────────────────────────────────────────────────
 
@@ -180,7 +262,7 @@ class OfficialReader:
         if self._is_key_resting or self._live_lock.locked():
             return
         self._entry.async_create_background_task(
-            self._hass, self.async_poll_live(), "orion_sleep official live state"
+            self.hass, self.async_poll_live(), "orion_sleep official live state"
         )
 
     async def async_poll_live(self) -> None:
@@ -192,11 +274,6 @@ class OfficialReader:
         except OfficialAuthError:
             self._on_key_refused()
         self._coordinator.async_update_listeners()
-
-    async def async_after_control(self) -> None:
-        """Show the effect of a command: read now, and once more shortly after."""
-        await self._after_control.async_call()
-        await self._after_control.async_call()
 
     async def _read_live(self, tests_key: bool = False) -> None:
         coordinator = self._coordinator
@@ -214,6 +291,54 @@ class OfficialReader:
     def _device_ids(self) -> list[str]:
         return [d["id"] for d in self._coordinator.devices if d.get("id")]
 
+    # ── Around commands ───────────────────────────────────────────────
+
+    @callback
+    def async_note_command(self, changed: tuple[str, ...]) -> None:
+        """The app accepted a command: earlier readings of ``changed`` are old."""
+        if self._stopped:
+            return
+        self.commands += 1
+        self._commanded.update(dict.fromkeys(changed, self.commands))
+        if self._unsub_grace is None:
+            self._unsub_grace = async_call_later(
+                self.hass,
+                PUBLISH_GRACE,
+                HassJob(self._on_grace_over, cancel_on_shutdown=True),
+            )
+
+    @callback
+    def async_read_after_command(self, live_only: bool) -> None:
+        """Read the effect of a command without keeping the caller waiting."""
+        if not self._stopped:
+            reads = self._live_after_command if live_only else self._full_after_command
+            reads.async_request()
+
+    @callback
+    def async_read_after_command_done(self, commands: int) -> None:
+        """Publish the result. What is still old by now becomes unknown."""
+        if commands == self.commands and not (
+            self._live_after_command.is_running or self._full_after_command.is_running
+        ):
+            self._end_grace()
+        self._coordinator.async_update_listeners()
+
+    @property
+    def is_awaiting_state(self) -> bool:
+        """Whether controls with an old reading should wait before saying so."""
+        return self._unsub_grace is not None
+
+    @callback
+    def _on_grace_over(self, _now: datetime) -> None:
+        self._unsub_grace = None
+        self._coordinator.async_update_listeners()
+
+    @callback
+    def _end_grace(self) -> None:
+        if self._unsub_grace is not None:
+            self._unsub_grace()
+            self._unsub_grace = None
+
     # ── Slow refresh ──────────────────────────────────────────────────
 
     async def async_refresh(self) -> dict:
@@ -221,12 +346,12 @@ class OfficialReader:
         previous = self._coordinator.data or {}
         data = {
             key: previous.get(key) or {}
-            for key in ("schedules", "insights", "insights_partner", "app_schedule")
+            for key in ("schedules", "insights", "insights_partner")
         }
         self._retry_wanted = False
         self._retry_after = 0.0
 
-        await self._read_app(data)
+        await self._read_app()
         if self._unsub_key_retry is None:
             try:
                 await self._read_owner(data)
@@ -353,7 +478,7 @@ class OfficialReader:
 
     # ── App API (still used for control) ──────────────────────────────
 
-    async def _read_app(self, data: dict) -> None:
+    async def _read_app(self) -> None:
         """Keep the app login usable and read the schedule that controls write.
 
         Readings do not depend on any of this, so nothing here fails the refresh.
@@ -369,6 +494,7 @@ class OfficialReader:
                     if not user.get("id"):
                         raise KeyError("id")
                     coordinator.user, coordinator.user_id = user, user["id"]
+            commands = self.commands
             async with asyncio.timeout(APP_TIMEOUT):
                 schedules = await client.get_sleep_schedules()
             today = (schedules.get("today_sleep_schedule") or {}).get(
@@ -389,13 +515,14 @@ class OfficialReader:
             return
         self._failing_since.pop(APP_SCHEDULE, None)
         self._read_at[APP_SCHEDULE] = monotonic()
-        data["app_schedule"] = schedule
+        self._commands_before[APP_SCHEDULE] = commands
+        self.app_schedule = schedule
 
     @callback
     def async_start_app_login(self) -> None:
         """Ask the user to sign in to the app account again."""
         if not self._stopped:
-            self._entry.async_start_reauth(self._hass)
+            self._entry.async_start_reauth(self.hass)
 
     async def _devices_from_app(self) -> None:
         """Bed list for creating entities while the official API gives none.
@@ -426,6 +553,7 @@ class OfficialReader:
 
         With ``tests_key`` a 401 is raised, as it may concern the key itself.
         """
+        commands = self.commands
         try:
             result = parse(await request)
         except (OfficialApiError, normalize.UnexpectedShape) as err:
@@ -455,6 +583,7 @@ class OfficialReader:
                 "Official Orion API: reading %s works again", source.partition(":")[0]
             )
         self._read_at[source] = monotonic()
+        self._commands_before[source] = commands
         return result
 
     @property
@@ -488,7 +617,7 @@ class OfficialReader:
             self.auth_failed and self._entry.pref_disable_polling
         ):
             self._unsub_key_retry = async_call_later(
-                self._hass,
+                self.hass,
                 KEY_RETRY_INTERVAL if self.auth_failed else KEY_CONFIRM_DELAY,
                 HassJob(self._on_key_retry, cancel_on_shutdown=True),
             )
@@ -498,7 +627,7 @@ class OfficialReader:
         """Try the key with a full refresh, which stops at the first 401."""
         self._unsub_key_retry = None
         self._entry.async_create_background_task(
-            self._hass, self._coordinator.async_refresh(), "orion_sleep key retry"
+            self.hass, self._coordinator.async_refresh(), "orion_sleep key retry"
         )
 
     @callback
@@ -525,12 +654,12 @@ class OfficialReader:
     def _set_issue(self, key: str, active: bool) -> None:
         issue_id = f"{key}_{self._entry.entry_id}"
         if not active:
-            ir.async_delete_issue(self._hass, DOMAIN, issue_id)
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
             return
         if self._stopped:
             return
         ir.async_create_issue(
-            self._hass,
+            self.hass,
             DOMAIN,
             issue_id,
             is_fixable=False,
@@ -554,14 +683,14 @@ class OfficialReader:
             or monotonic() - self._read_at[source] <= max_age
         )
 
-    def is_live_confirmed(self, device_id: str) -> bool:
-        """Whether the live state is recent enough to build a command on."""
-        source = f"live:{device_id}"
-        return (
-            self.is_available("live", device_id)
-            and source not in self._failing_since
-            and monotonic() - self._read_at[source] <= LIVE_CONFIRMED_AGE
-        )
+    def is_newer_than_commands(
+        self, source: str, device_id: str, changed_by: tuple[str, ...]
+    ) -> bool:
+        """Whether ``source`` was read after the last command that matters."""
+        if source == "live":
+            source = f"live:{device_id}"
+        before = self._commands_before.get(source, 0)
+        return all(self._commanded.get(what, 0) <= before for what in changed_by)
 
     def connection_state(self, device_id: str | None) -> str:
         """Live-read health in the words of the Live Connection sensor."""

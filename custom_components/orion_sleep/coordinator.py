@@ -316,16 +316,19 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
             return self.get_today_schedule()
         if not self.official.is_available(APP_SCHEDULE, ""):
             return None
-        return (self.data or {}).get("app_schedule")
+        return self.official.app_schedule
 
-    async def async_app_write(self, request: Awaitable[Any]) -> Any:
+    async def async_app_write(self, request: Awaitable[Any], *changed: str) -> Any:
         """Send one command to the app API.
 
         In official mode nothing else would notice a revoked app login, so a
-        refused command asks for a new one.
+        refused command asks for a new one. ``changed`` names what the command
+        changes, in the words of the entities' ``_changed_by``.
         """
         try:
-            return await request
+            result = await request
+            self.note_command(*changed)
+            return result
         except OrionAuthError as err:
             if self.official is None:
                 raise
@@ -334,6 +337,12 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
                 "Orion no longer accepts the login that controls the bed. Go to "
                 "Settings > Devices & Services > Orion Sleep and sign in again."
             ) from err
+
+    @callback
+    def note_command(self, *changed: str) -> None:
+        """Stop trusting readings of ``changed`` that are older than this."""
+        if self.official and changed:
+            self.official.async_note_command(changed)
 
     def require_app_user(self) -> None:
         """Refuse a command that needs the app account while it is not known."""
@@ -347,26 +356,19 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         """Bring state up to date after a command.
 
         ``live_only`` is for commands to the bed itself. Away mode and the
-        schedule are not part of live state and need a full refresh.
+        schedule are not part of live state and need a full refresh. In official
+        mode this does not wait for the reads, as that API may be hanging.
         """
-        if self.official and live_only:
-            await self.official.async_after_control()
+        if self.official:
+            self.official.async_read_after_command(live_only)
             return
         await self.async_request_refresh()
-        if self.official:
-            # The command went to the app API. Read once more after the
-            # debouncer's cooldown, in case the official API was still behind.
-            await self.async_request_refresh()
 
     def is_source_available(self, source: str | None, device_id: str) -> bool:
         """False when the official API cannot currently supply ``source``."""
         if self.official is None or source is None:
             return True
         return self.official.is_available(source, device_id)
-
-    def is_live_confirmed(self, device_id: str) -> bool:
-        """False when a command must not rely on the live state shown."""
-        return self.official is None or self.official.is_live_confirmed(device_id)
 
     def get_all_schedules(self) -> list[dict]:
         """Get all schedule entries for the current user."""

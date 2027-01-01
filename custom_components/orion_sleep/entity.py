@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -22,6 +23,9 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
     # that are unavailable, and commands do not need the official API. So with an
     # official key these stay available and show "unknown" without a good reading.
     _is_app_control = False
+    # The commands after which an older reading no longer holds; any names that
+    # match those given to ``coordinator.async_app_write``.
+    _changed_by: tuple[str, ...] = ()
 
     def __init__(
         self,
@@ -55,6 +59,29 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
         return self.coordinator.is_source_available(
             self._official_source, self._device_id
         )
+
+    def _is_state_current(self) -> bool:
+        """Whether the reading is good and not older than a command."""
+        official = self.coordinator.official
+        return official is None or (
+            self._is_source_available()
+            and official.is_newer_than_commands(
+                self._official_source or "", self._device_id, self._changed_by
+            )
+        )
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Skip the short "unknown" between a command and its reading."""
+        official = self.coordinator.official
+        if (
+            self._changed_by
+            and official
+            and official.is_awaiting_state
+            and not self._is_state_current()
+        ):
+            return
+        super()._handle_coordinator_update()
 
     @property
     def device_info(self) -> DeviceInfo:

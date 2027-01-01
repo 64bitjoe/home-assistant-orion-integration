@@ -8,10 +8,12 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import OrionDataUpdateCoordinator
 from .entity import OrionBaseEntity
+from .official_reader import APP_SCHEDULE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,14 +71,15 @@ class OrionPowerSwitch(OrionSwitchEntity):
     ) -> None:
         super().__init__(coordinator, device_id)
         self._attr_unique_id = f"{device_id}_power"
-        # In official mode the bed list can get lost later on; the serial number
-        # and zones needed for a command stay the same.
+        self._changed_by = (f"{device_id}:power", "away")
+        # In official mode the bed list can get lost or incomplete later on; the
+        # serial number and zones needed for a command stay the same.
         self._device_at_setup = self._device() if coordinator.official else None
 
     @property
     def is_on(self) -> bool | None:
         """Return True if the device is on."""
-        if not self._is_source_available():
+        if not self._is_state_current():
             return None
         return self.coordinator.is_device_on(self._device_id)
 
@@ -89,19 +92,30 @@ class OrionPowerSwitch(OrionSwitchEntity):
 
     async def _set_power(self, on: bool) -> None:
         """Send on=<bool> to every zone via PUT /v1/devices/{serial}/live."""
-        device = self._device() or self._device_at_setup
-        if not device:
-            return
+        device = self._device() or {}
         # The /live endpoints use serial_number in the path, NOT the UUID.
         serial = device.get("serial_number")
-        zone_ids = [z.get("id") for z in device.get("zones", []) if z.get("id")]
+        zones = device.get("zones", [])
+        if self.coordinator.official:
+            known = self._device_at_setup or {}
+            serial = serial or known.get("serial_number")
+            if not zones or not all(z.get("id") for z in zones):
+                zones = known.get("zones", [])
+        zone_ids = [z.get("id") for z in zones if z.get("id")]
         if not serial or not zone_ids:
+            if self.coordinator.official:
+                raise HomeAssistantError(
+                    "Orion did not give this bed's serial number or its sides, so "
+                    "nothing was sent. Reload the integration to read them again."
+                )
             return
         await self.coordinator.async_app_write(
             self.coordinator.api_client.update_live_device_zones(
                 device_serial=serial,
                 zones=[{"id": zid, "on": on} for zid in zone_ids],
-            )
+            ),
+            f"{self._device_id}:power",
+            *(f"{self._device_id}:{zid}" for zid in zone_ids),
         )
         await self.coordinator.async_refresh_after_control()
 
@@ -135,6 +149,7 @@ class OrionAwayModeSwitch(OrionSwitchEntity):
     """
 
     _official_source = "away"
+    _changed_by = ("away",)
     _attr_translation_key = "away_mode"
     _attr_icon = "mdi:home-export-outline"
 
@@ -149,7 +164,7 @@ class OrionAwayModeSwitch(OrionSwitchEntity):
     @property
     def is_on(self) -> bool | None:
         """Return True if the user is currently marked away."""
-        if not self._is_source_available():
+        if not self._is_state_current():
             return None
         return self.coordinator.is_user_away(self._device_id)
 
@@ -170,7 +185,8 @@ class OrionAwayModeSwitch(OrionSwitchEntity):
                 self.coordinator.api_client.set_user_away(
                     user_id=self.coordinator.user_id,
                     is_away=is_away,
-                )
+                ),
+                *self._changed_by,
             )
         except OrionApiError as err:
             message = str(err)
@@ -179,6 +195,8 @@ class OrionAwayModeSwitch(OrionSwitchEntity):
                     "set_user_away(%s) was a no-op; server state already matched",
                     is_away,
                 )
+                # If "away" is on show here, that reading is out of date.
+                self.coordinator.note_command(*self._changed_by)
             else:
                 raise
         await self.coordinator.async_refresh_after_control(live_only=False)
@@ -201,6 +219,8 @@ class OrionScheduleSwitch(OrionSwitchEntity):
     schedule because that is the one it changes.
     """
 
+    _official_source = APP_SCHEDULE
+    _changed_by = ("schedule",)
     _attr_translation_key = "sleep_schedule"
     _attr_icon = "mdi:calendar-clock"
 
@@ -215,6 +235,8 @@ class OrionScheduleSwitch(OrionSwitchEntity):
     @property
     def is_on(self) -> bool | None:
         """Return True if today's sleep schedule is active."""
+        if not self._is_state_current():
+            return None
         schedule = self.coordinator.get_app_schedule()
         if not schedule:
             return None
@@ -227,7 +249,8 @@ class OrionScheduleSwitch(OrionSwitchEntity):
         await self.coordinator.async_app_write(
             self.coordinator.api_client.update_sleep_schedule(
                 {"enabled": True}, action="enable"
-            )
+            ),
+            *self._changed_by,
         )
         await self.coordinator.async_refresh_after_control(live_only=False)
 
@@ -237,6 +260,7 @@ class OrionScheduleSwitch(OrionSwitchEntity):
         await self.coordinator.async_app_write(
             self.coordinator.api_client.update_sleep_schedule(
                 {"enabled": False}, action="disable"
-            )
+            ),
+            *self._changed_by,
         )
         await self.coordinator.async_refresh_after_control(live_only=False)

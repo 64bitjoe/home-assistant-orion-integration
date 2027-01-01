@@ -13,6 +13,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import OrionDataUpdateCoordinator
 from .entity import OrionBaseEntity
+from .official_reader import APP_SCHEDULE
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
     schedule update for today's day-of-week.
     """
 
+    _official_source = APP_SCHEDULE
+    _changed_by = ("schedule",)
     _is_app_control = True
     _attr_native_min_value = -10
     _attr_native_max_value = 10
@@ -97,6 +100,8 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
     @property
     def native_value(self) -> float | None:
         """Return the current offset value from today's schedule."""
+        if not self._is_state_current():
+            return None
         schedule = self.coordinator.get_app_schedule()
         if not schedule:
             return None
@@ -132,7 +137,8 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
                 day=day,
                 field=self._schedule_field,
                 celsius=celsius,
-            )
+            ),
+            *self._changed_by,
         )
         await self.coordinator.async_refresh_after_control(live_only=False)
 
@@ -155,11 +161,12 @@ class OrionLedBrightnessNumber(OrionBaseEntity, NumberEntity):
         device_id: str,
     ) -> None:
         super().__init__(coordinator, device_id)
+        self._changed_by = (f"{device_id}:led",)
         self._attr_unique_id = f"{device_id}_led_brightness"
 
     @property
     def native_value(self) -> float | None:
-        if not self._is_source_available():
+        if not self._is_state_current():
             return None
         return self.coordinator.led_brightness(self._device_id)
 
@@ -167,6 +174,7 @@ class OrionLedBrightnessNumber(OrionBaseEntity, NumberEntity):
         await self.coordinator.async_app_write(
             self.coordinator.api_client.device_action(
                 self._device_id, "device_led_brightness", value=int(value)
-            )
+            ),
+            *self._changed_by,
         )
         await self.coordinator.async_refresh_after_control()

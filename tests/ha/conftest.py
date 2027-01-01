@@ -54,6 +54,7 @@ class FakeClouds:
         self.queries: list[dict] = []
         self.fail: dict[str, tuple[int, dict]] = {}  # path prefix -> status, headers
         self.app_fail: dict[str, int] = {}
+        self.app_read_fail = False  # reads fail, commands are accepted
         self.raise_for: dict[str, Exception] = {}
         self.app_hang: set[str] = set()  # paths that answer after 2 s
         self.gate: asyncio.Event | None = None  # holds official answers back
@@ -109,6 +110,8 @@ class FakeClouds:
         for prefix, status in self.app_fail.items():
             if path.startswith(prefix):
                 return AiohttpClientMockResponse(method, url, status=status, text="no")
+        if self.app_read_fail and method.upper() == "GET":
+            return AiohttpClientMockResponse(method, url, status=500, text="no")
         if path == "/v1/auth/me":
             body = {
                 "response": {"id": self.app_user_id, "email": "invented@example.com"}

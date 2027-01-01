@@ -87,6 +87,7 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
         super().__init__(coordinator, device_id, zone_id=zone_id)
         self._serial = serial
         self._zone_id = zone_id
+        self._changed_by = (f"{device_id}:{zone_id}", "away")
         self._attr_unique_id = f"{device_id}_climate_{zone_id}"
         self._attr_translation_key = f"bed_climate_{zone_id}"
 
@@ -105,14 +106,14 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     @property
     def target_temperature(self) -> float | None:
         """Setpoint temperature for this zone from the live snapshot."""
-        if not self._is_source_available():
+        if not self._is_state_current():
             return None
         return self.coordinator.zone_setpoint(self._device_id, self._zone_id)
 
     def _is_state_unknown(self) -> bool:
         """With an official key, a missing or old reading is not taken for off."""
         return self.coordinator.official is not None and (
-            not self._is_source_available()
+            not self._is_state_current()
             or self.coordinator.zone_is_on(self._device_id, self._zone_id) is None
         )
 
@@ -143,16 +144,15 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set this zone's target temperature.
 
-        If the zone is currently off, or not surely on, also turn it on so
-        the setpoint takes effect (standard HA expectation).
+        If the zone is currently off, also turn it on so the setpoint
+        takes effect (standard HA expectation). With an official key this is
+        always sent, as that API can still report "on" after a power-off.
         """
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is None:
             return
-        surely_on = (
-            self.coordinator.zone_is_on(self._device_id, self._zone_id) is True
-            and self.coordinator.is_live_confirmed(self._device_id)
-        )
+        is_on = self.coordinator.zone_is_on(self._device_id, self._zone_id) is True
+        surely_on = is_on and self.coordinator.official is None
         await self._async_write(on=None if surely_on else True, temp=temp)
 
     async def _async_write(self, **changes: Any) -> None:
@@ -160,7 +160,9 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
         await self.coordinator.async_app_write(
             self.coordinator.api_client.update_live_device_zone(
                 self._serial, self._zone_id, **changes
-            )
+            ),
+            f"{self._device_id}:{self._zone_id}",
+            f"{self._device_id}:power",
         )
         await self.coordinator.async_refresh_after_control()
 

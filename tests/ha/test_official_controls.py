@@ -188,35 +188,6 @@ async def test_away_is_not_guessed_from_the_bed_list(hass, clouds):
     assert state(hass, CLIMATE_A) == "heat_cool"
 
 
-# ── An "on" that was not confirmed recently ───────────────────────────
-
-
-@pytest.mark.parametrize(
-    ("seconds", "sent"), [(15, {"on": True, "temp": 30.5}), (0, {"temp": 30.5})]
-)
-async def test_set_temperature_after_a_failed_live_read(
-    hass, clouds, freezer, seconds, sent
-):
-    await setup(hass, make_entry(hass, official_api_key=KEY))
-    outage(clouds)
-    await advance(hass, freezer, seconds)
-    assert state(hass, CLIMATE_A) == "heat_cool"  # the last value is still shown
-    clouds.calls.clear()
-    await call(hass, "climate", "set_temperature", CLIMATE_A, temperature=30.5)
-    assert [w[2] for w in writes(clouds)] == [sent]
-
-
-async def test_set_temperature_without_a_recent_reading(hass, clouds, freezer):
-    """Nothing fails, but with polling disabled the reading just gets old."""
-    entry = make_entry(hass, official_api_key=KEY)
-    hass.config_entries.async_update_entry(entry, pref_disable_polling=True)
-    await setup(hass, entry)
-    await advance(hass, freezer, 60)
-    clouds.calls.clear()
-    await call(hass, "climate", "set_temperature", CLIMATE_A, temperature=30.5)
-    assert [w[2] for w in writes(clouds)] == [{"on": True, "temp": 30.5}]
-
-
 # ── Refused keys ──────────────────────────────────────────────────────
 
 
