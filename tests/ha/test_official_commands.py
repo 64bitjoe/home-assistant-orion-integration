@@ -324,6 +324,33 @@ async def test_repeated_commands_do_not_overlap_their_reads(hass, clouds, freeze
     assert len(clouds.official_calls("/v1/devices")) == 3
 
 
+@pytest.mark.parametrize(
+    ("entity", "path", "seconds"), [(AWAY, "/v1/devices", 9), (POWER, LIVE, 2)]
+)
+async def test_repeated_commands_leave_time_between_reads(
+    hass, clouds, freezer, entity, path, seconds
+):
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.calls.clear()
+    for _ in range(seconds):
+        await call(hass, "switch", "turn_on", entity)
+        await pass_time(hass, freezer, 1)
+    assert len(clouds.official_calls(path)) == 1
+
+
+@pytest.mark.parametrize(("service", "entity", "data"), COMMANDS)
+async def test_second_read_is_dropped_on_unload(
+    hass, clouds, freezer, service, entity, data
+):
+    entry = make_entry(hass, official_api_key=KEY)
+    await setup(hass, entry)
+    await call(hass, *service.split("."), entity, **data)
+    await hass.config_entries.async_unload(entry.entry_id)
+    clouds.calls.clear()
+    await advance(hass, freezer, 30, step=3)
+    assert clouds.calls == []
+
+
 async def test_offsets_can_be_set_together(hass, clouds):
     """The day to write stays known while the first write is being read back."""
     await setup(hass, make_entry(hass, official_api_key=KEY))
