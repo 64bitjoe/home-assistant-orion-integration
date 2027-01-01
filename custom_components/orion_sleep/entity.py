@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -17,6 +18,10 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
     # Which part of the official API this entity needs ("live", "schedules",
     # "insights", "away"), or None. Has no effect without an official API key.
     _official_source: str | None = None
+    # Set on controls. Home Assistant silently skips service calls to entities
+    # that are unavailable, and commands do not need the official API. So with an
+    # official key these stay available and show "unknown" without a good reading.
+    _is_app_control = False
 
     def __init__(
         self,
@@ -34,7 +39,17 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
     @property
     def available(self) -> bool:
         """Also unavailable when the official API cannot supply the value."""
+        if self._is_app_control and self.coordinator.official:
+            return True
         return super().available and self._is_source_available()
+
+    def _check_can_toggle(self, state: object) -> None:
+        """Refuse to toggle an unknown state: the direction would be a guess."""
+        if self.coordinator.official and state is None:
+            raise HomeAssistantError(
+                "The current state is not known, so it cannot be toggled. "
+                "Use turn on or turn off instead."
+            )
 
     def _is_source_available(self) -> bool:
         return self.coordinator.is_source_available(

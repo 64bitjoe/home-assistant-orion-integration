@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable
 from datetime import timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -28,7 +29,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
-from .official_reader import OfficialReader
+from .official_reader import APP_SCHEDULE, OfficialReader
 from .websocket import OrionWebSocketManager, OrionWsState
 
 _LOGGER = logging.getLogger(__name__)
@@ -305,14 +306,42 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
             return today.get(self.official.user_id)
         return today.get(self.user_id)
 
-    async def async_get_schedule_day(self) -> int | None:
-        """Today's day number, as the app API wants it in schedule writes."""
-        schedule = self.get_today_schedule()
-        if self.official:
-            # Official schedules carry no such number, so ask the app API.
-            schedules = await self.api_client.get_sleep_schedules()
-            schedule = (schedules.get("today_sleep_schedule") or {}).get(self.user_id)
-        return (schedule or {}).get("day")
+    def get_app_schedule(self) -> dict | None:
+        """Today's schedule as the app API has it, for the schedule controls.
+
+        They write to that schedule, by the ``day`` number in this same dict.
+        The official API's night can differ from it and carries no number.
+        """
+        if self.official is None:
+            return self.get_today_schedule()
+        if not self.official.is_available(APP_SCHEDULE, ""):
+            return None
+        return (self.data or {}).get("app_schedule")
+
+    async def async_app_write(self, request: Awaitable[Any]) -> Any:
+        """Send one command to the app API.
+
+        In official mode nothing else would notice a revoked app login, so a
+        refused command asks for a new one.
+        """
+        try:
+            return await request
+        except OrionAuthError as err:
+            if self.official is None:
+                raise
+            self.official.async_start_app_login()
+            raise HomeAssistantError(
+                "Orion no longer accepts the login that controls the bed. Go to "
+                "Settings > Devices & Services > Orion Sleep and sign in again."
+            ) from err
+
+    def require_app_user(self) -> None:
+        """Refuse a command that needs the app account while it is not known."""
+        if self.official and not self.user_id:
+            raise HomeAssistantError(
+                "Orion has not told which account this is yet, so nothing was "
+                "changed. This is retried automatically; try again in a few minutes."
+            )
 
     async def async_refresh_after_control(self, live_only: bool = True) -> None:
         """Bring state up to date after a command.
@@ -334,6 +363,10 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
         if self.official is None or source is None:
             return True
         return self.official.is_available(source, device_id)
+
+    def is_live_confirmed(self, device_id: str) -> bool:
+        """False when a command must not rely on the live state shown."""
+        return self.official is None or self.official.is_live_confirmed(device_id)
 
     def get_all_schedules(self) -> list[dict]:
         """Get all schedule entries for the current user."""

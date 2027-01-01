@@ -122,6 +122,7 @@
       "rate_limited": "Orion received too many requests for this account. Wait a minute and try again.",
       "api_unavailable": "The official API is unavailable right now, or not yet open to this account.",
       "bed_not_found": "This key's account does not have the bed that is set up here.",
+      "serial_mismatch": "Orion lists this bed with another serial number than the one set up here, so controls could reach the wrong bed. The key was not saved.",
       "wrong_account": "This key belongs to another person on the bed. Use a key from the account this integration is signed in to.",
       "same_account": "Your key and your partner's key must come from different Orion accounts.",
       "unknown": "An unexpected error occurred"
@@ -134,7 +135,7 @@
     },
     "official_key_invalid": {
       "title": "Orion refused the official API key",
-      "description": "The key was revoked or has expired, so bed readings are unavailable. Your Orion login is not affected. Go to Settings > Devices & Services > Orion Sleep > Configure to replace the key, or remove it to read through your Orion login again."
+      "description": "The key was revoked or has expired, so bed readings are unavailable. Controls keep working through your Orion login. Go to Settings > Devices & Services > Orion Sleep > Configure to replace the key, or remove it to read through your Orion login again."
     },
     "official_partner_key_invalid": {
       "title": "Orion refused the partner's official API key",

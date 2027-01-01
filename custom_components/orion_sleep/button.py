@@ -35,6 +35,7 @@ async def async_setup_entry(
 class OrionRebootButton(OrionBaseEntity, ButtonEntity):
     """Reboot the topper via device_action."""
 
+    _is_app_control = True
     _attr_translation_key = "reboot"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:restart"
@@ -48,6 +49,6 @@ class OrionRebootButton(OrionBaseEntity, ButtonEntity):
         self._attr_unique_id = f"{device_id}_reboot"
 
     async def async_press(self) -> None:
-        await self.coordinator.api_client.device_action(
-            self._device_id, "device_reboot"
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.device_action(self._device_id, "device_reboot")
         )

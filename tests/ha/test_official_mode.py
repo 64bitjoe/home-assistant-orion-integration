@@ -33,8 +33,22 @@ HR_A = "sensor.side_a_heart_rate_zone_a"
 HR_B = "sensor.side_b_heart_rate_zone_b"
 LED = "number.invented_bed_led_brightness"
 CONNECTION = "sensor.invented_bed_live_connection"
-# These show something useful even when nothing can be read.
-ALWAYS = {CONNECTION, "button.invented_bed_reboot"}
+LIVE_CONTROLS = {
+    CLIMATE_A,
+    "climate.side_b_bed_climate_zone_b",
+    "switch.invented_bed_power",
+    "switch.invented_bed_away_mode",
+    LED,
+}
+# Controls go through the app API, so these must never be unavailable.
+CONTROLS = LIVE_CONTROLS | {
+    "button.invented_bed_reboot",
+    "switch.invented_bed_sleep_schedule",
+    "number.invented_bed_bedtime_temperature_offset",
+    "number.invented_bed_asleep_phase_1_offset",
+    "number.invented_bed_asleep_phase_2_offset",
+    "number.invented_bed_wake_up_temperature_offset",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -107,8 +121,11 @@ async def test_with_key_same_entities_fed_by_official_api(hass, clouds, ws_sync)
     await setup(hass, entry)
     assert identity(hass, entry) == BEFORE
     assert not ws_sync.called
-    # The app API is only asked who the user is, for the controls.
-    assert [c[1] for c in clouds.app_calls()] == ["app:/v1/auth/me"]
+    # The app API is only asked for what the controls need.
+    assert [c[1] for c in clouds.app_calls()] == [
+        "app:/v1/auth/me",
+        "app:/v1/sleep-schedules",
+    ]
 
     now = states(hass)
     assert "unavailable" not in now.values()
@@ -165,7 +182,11 @@ async def test_partner_side_is_unknown_without_partner_key(hass, clouds):
 async def test_linked_app_partner_still_feeds_the_other_side(hass, clouds):
     partner = {"access_token": "a", "refresh_token": "r", "expires_at": 9e12}
     await setup(hass, make_entry(hass, official_api_key=KEY, partner=partner))
-    assert [c[1] for c in clouds.app_calls()] == ["app:/v1/auth/me", "app:/v2/insights"]
+    assert [c[1] for c in clouds.app_calls()] == [
+        "app:/v1/auth/me",
+        "app:/v1/sleep-schedules",
+        "app:/v2/insights",
+    ]
 
 
 async def test_night_in_progress(hass, clouds):
@@ -299,27 +320,12 @@ async def test_a_burst_of_commands_shares_its_reads(hass, clouds, freezer):
     assert len(clouds.official_calls()) == 2
 
 
-async def test_schedule_write_takes_the_day_from_the_app_api(hass, clouds):
-    await setup(hass, make_entry(hass, official_api_key=KEY))
-    clouds.calls.clear()
-    await call(
-        hass,
-        "number",
-        "set_value",
-        "number.invented_bed_asleep_phase_1_offset",
-        value=2,
-    )
-    (write,) = clouds.app_calls("PUT")
-    assert write[2] == {"schedules": [{"day": 4, "phase_1_temp": 30.5}]}
-    assert clouds.official_calls("/v1/schedules")
-
-
 async def test_away_switch_writes_to_app_and_rereads(hass, clouds):
     await setup(hass, make_entry(hass, official_api_key=KEY))
     clouds.config = fx.sleep_configuration(is_away=True)
     await call(hass, "switch", "turn_on", "switch.invented_bed_away_mode")
     (write,) = clouds.app_calls("POST")
-    assert write[2] == {"user_id": fx.OWNER_ID, "is_away": True}
+    assert write[2] == {"user_id": fx.APP_OWNER_ID, "is_away": True}
     assert state(hass, "switch.invented_bed_away_mode") == "on"
 
 
@@ -332,11 +338,13 @@ async def test_key_refused_while_running(hass, clouds, freezer, ws_sync):
     clouds.bad_keys.add(KEY)
     clouds.calls.clear()
     await advance(hass, freezer, 120)
-    assert len(clouds.official_calls()) == 1  # not hammered with a dead key
+    # Refused, and confirmed a minute later; a dead key is not hammered.
+    assert len(clouds.official_calls()) == 2
     assert issues(hass) == {"official_key_invalid"}
     assert state(hass, CONNECTION) == "auth_failed"
     now = states(hass)
-    assert {k for k, v in now.items() if v != "unavailable"} == ALWAYS
+    assert {k for k, v in now.items() if v != "unavailable"} == CONTROLS | {CONNECTION}
+    assert {now[k] for k in LIVE_CONTROLS} == {"unknown"}
     # The app login is left alone.
     assert entry.state is ConfigEntryState.LOADED
     assert hass.config_entries.flow.async_progress() == []
@@ -348,12 +356,14 @@ async def test_key_refused_while_running(hass, clouds, freezer, ws_sync):
     assert state(hass, CLIMATE_A) == "heat_cool"
 
 
-async def test_key_refused_at_startup_still_sets_up(hass, clouds):
+async def test_key_refused_at_startup_still_sets_up(hass, clouds, freezer):
     clouds.bad_keys.add(KEY)
     entry = make_entry(hass, official_api_key=KEY)
     await setup(hass, entry)
     assert entry.state is ConfigEntryState.LOADED
     assert identity(hass, entry) == BEFORE
+    assert issues(hass) == set()  # one refusal is not enough
+    await advance(hass, freezer, 75)
     assert issues(hass) == {"official_key_invalid"}
     assert hass.config_entries.flow.async_progress() == []
     # Commands still work.
@@ -361,12 +371,14 @@ async def test_key_refused_at_startup_still_sets_up(hass, clouds):
     assert clouds.app_calls("POST")
 
 
-async def test_partner_key_refused_only_affects_the_partner(hass, clouds):
+async def test_partner_key_refused_only_affects_the_partner(hass, clouds, freezer):
     clouds.bad_keys.add(PARTNER_KEY)
     await setup(
         hass,
         make_entry(hass, official_api_key=KEY, official_partner_api_key=PARTNER_KEY),
     )
+    assert issues(hass) == set()  # one refusal is not enough
+    await advance(hass, freezer, 75)
     assert issues(hass) == {"official_partner_key_invalid"}
     assert state(hass, HR_A) == "55"
     assert state(hass, HR_B) == "unknown"
@@ -379,7 +391,7 @@ async def test_rate_limit_is_waited_out(hass, clouds, freezer):
     await advance(hass, freezer, 285)
     assert len(clouds.official_calls()) == 1
     assert state(hass, CONNECTION) == "reconnecting"
-    assert state(hass, CLIMATE_A) == "unavailable"  # too old to be trusted
+    assert state(hass, CLIMATE_A) == "unknown"  # too old to be trusted
     assert state(hass, HR_A) == "55"  # last night has not changed
     assert issues(hass) == set()
     clouds.fail.clear()
@@ -415,7 +427,8 @@ async def test_short_live_outage_keeps_last_values(hass, clouds, freezer):
     assert state(hass, CLIMATE_A) == "heat_cool"
     assert state(hass, CONNECTION) == "reconnecting"
     await advance(hass, freezer, 90)
-    assert state(hass, CLIMATE_A) == "unavailable"
+    assert state(hass, CLIMATE_A) == "unknown"
+    assert state(hass, "sensor.invented_bed_sensor_1_heart_rate") == "unavailable"
 
 
 async def test_bed_offline(hass, clouds):
@@ -470,6 +483,7 @@ async def test_diagnostics_hide_keys_and_personal_data(hass, clouds):
         fx.SERIAL,
         fx.DEVICE_ID,
         fx.OWNER_ID,
+        fx.APP_OWNER_ID,
         fx.PARTNER_ID,
         "192.0.2.7",
         "02:00:00",

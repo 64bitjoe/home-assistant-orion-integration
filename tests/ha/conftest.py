@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from unittest.mock import patch
@@ -54,6 +55,19 @@ class FakeClouds:
         self.fail: dict[str, tuple[int, dict]] = {}  # path prefix -> status, headers
         self.app_fail: dict[str, int] = {}
         self.raise_for: dict[str, Exception] = {}
+        self.app_hang: set[str] = set()  # paths that answer after 2 s
+        self.gate: asyncio.Event | None = None  # holds official answers back
+        self.app_user_id = fx.APP_OWNER_ID
+        self.app_today = {
+            "day": 4,
+            "bedtime": "22:15",
+            "wakeup": "06:15",
+            "bedtime_is_active": True,
+            "bedtime_temp": 26.0,
+            "phase_1_temp": 24.5,
+            "phase_2_temp": 23.0,
+            "wakeup_temp": 29.0,
+        }
         self.key_user = {KEY: fx.OWNER_ID, PARTNER_KEY: fx.PARTNER_ID}
         self.bad_keys: set[str] = set()
         self.live = fx.live()
@@ -90,30 +104,24 @@ class FakeClouds:
     async def app(self, method, url, data):
         path = url.path
         self.calls.append((method, f"app:{path}", None))
+        if path in self.app_hang:
+            await asyncio.sleep(2)
         for prefix, status in self.app_fail.items():
             if path.startswith(prefix):
                 return AiohttpClientMockResponse(method, url, status=status, text="no")
         if path == "/v1/auth/me":
-            body = {"response": {"id": fx.OWNER_ID, "email": "invented@example.com"}}
+            body = {
+                "response": {"id": self.app_user_id, "email": "invented@example.com"}
+            }
         elif path == "/v1/devices":
             body = {"response": fx.devices()}
         elif path.endswith("/live") and method.upper() == "GET":
             body = {"response": self.app_live}
         elif path == "/v1/sleep-schedules" and method.upper() == "GET":
-            today = {
-                "day": 4,
-                "bedtime": "22:15",
-                "wakeup": "06:15",
-                "bedtime_is_active": True,
-                "bedtime_temp": 26.0,
-                "phase_1_temp": 24.5,
-                "phase_2_temp": 23.0,
-                "wakeup_temp": 29.0,
-            }
             body = {
                 "response": {
-                    "schedules": {fx.OWNER_ID: [today]},
-                    "today_sleep_schedule": {fx.OWNER_ID: today},
+                    "schedules": {self.app_user_id: [self.app_today]},
+                    "today_sleep_schedule": {self.app_user_id: self.app_today},
                 }
             }
         elif path == "/v2/insights":
@@ -132,6 +140,8 @@ class FakeClouds:
         key = self._key_from_last_call()
         self.calls.append((method, f"official:{path}", key))
         self.queries.append(dict(url.query))
+        if self.gate is not None:
+            await self.gate.wait()
         for prefix, err in self.raise_for.items():
             if path.startswith(prefix):
                 raise err

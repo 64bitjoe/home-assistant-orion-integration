@@ -173,7 +173,24 @@ async def test_key_for_another_bed(hass, clouds):
     assert result["errors"] == {"base": "bed_not_found"}
 
 
+@pytest.mark.parametrize("serial", ["ANOTHER-SERIAL", None])
+@pytest.mark.parametrize("loaded", [True, False])
+async def test_serial_number_must_match(hass, clouds, serial, loaded):
+    """Controls address the bed by its serial number."""
+    entry = make_entry(hass)
+    await setup(hass, entry)
+    if not loaded:
+        await hass.config_entries.async_unload(entry.entry_id)
+    clouds.devices[KEY]["devices"][0]["serial_number"] = serial
+    result = await submit(hass, entry, "official_key", {"api_key": KEY})
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "serial_mismatch"}
+    assert "serial_mismatch" in STRINGS["error"]
+    assert "official_api_key" not in entry.data
+
+
 async def test_partners_key_in_the_owners_place(hass, clouds):
+    clouds.app_user_id = fx.OWNER_ID  # both APIs using the same ids
     entry = make_entry(hass)
     await setup(hass, entry)
     result = await submit(hass, entry, "official_key", {"api_key": PARTNER_KEY})

@@ -66,6 +66,7 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     """
 
     _official_source = "live"
+    _is_app_control = True
     _attr_hvac_modes = [HVACMode.HEAT_COOL, HVACMode.OFF]
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -97,16 +98,29 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     @property
     def current_temperature(self) -> float | None:
         """Measured temperature for this zone from the live snapshot."""
+        if not self._is_source_available():
+            return None
         return self.coordinator.zone_measured_temp(self._device_id, self._zone_id)
 
     @property
     def target_temperature(self) -> float | None:
         """Setpoint temperature for this zone from the live snapshot."""
+        if not self._is_source_available():
+            return None
         return self.coordinator.zone_setpoint(self._device_id, self._zone_id)
 
+    def _is_state_unknown(self) -> bool:
+        """With an official key, a missing or old reading is not taken for off."""
+        return self.coordinator.official is not None and (
+            not self._is_source_available()
+            or self.coordinator.zone_is_on(self._device_id, self._zone_id) is None
+        )
+
     @property
-    def hvac_mode(self) -> HVACMode:
+    def hvac_mode(self) -> HVACMode | None:
         """HEAT_COOL when the zone is on, otherwise OFF."""
+        if self._is_state_unknown():
+            return None
         if self.coordinator.zone_is_on(self._device_id, self._zone_id) is True:
             return HVACMode.HEAT_COOL
         return HVACMode.OFF
@@ -114,6 +128,8 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     @property
     def hvac_action(self) -> HVACAction | None:
         """Heating/idle/off from the zone's measured thermal state."""
+        if self._is_state_unknown():
+            return None
         if self.coordinator.zone_is_on(self._device_id, self._zone_id) is not True:
             return HVACAction.OFF
         state = self.coordinator.zone_thermal_state(self._device_id, self._zone_id)
@@ -127,40 +143,40 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set this zone's target temperature.
 
-        If the zone is currently off, also turn it on so the setpoint
-        takes effect (standard HA expectation).
+        If the zone is currently off, or not surely on, also turn it on so
+        the setpoint takes effect (standard HA expectation).
         """
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is None:
             return
-        turn_on = self.coordinator.zone_is_on(self._device_id, self._zone_id) is not True
-        await self.coordinator.api_client.update_live_device_zone(
-            self._serial,
-            self._zone_id,
-            on=True if turn_on else None,
-            temp=temp,
+        surely_on = (
+            self.coordinator.zone_is_on(self._device_id, self._zone_id) is True
+            and self.coordinator.is_live_confirmed(self._device_id)
+        )
+        await self._async_write(on=None if surely_on else True, temp=temp)
+
+    async def _async_write(self, **changes: Any) -> None:
+        """Send on/temp for this zone to the app API, then read the result."""
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.update_live_device_zone(
+                self._serial, self._zone_id, **changes
+            )
         )
         await self.coordinator.async_refresh_after_control()
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Turn the zone on (HEAT_COOL) or off (OFF)."""
-        await self.coordinator.api_client.update_live_device_zone(
-            self._serial,
-            self._zone_id,
-            on=(hvac_mode == HVACMode.HEAT_COOL),
-        )
-        await self.coordinator.async_refresh_after_control()
+        await self._async_write(on=(hvac_mode == HVACMode.HEAT_COOL))
 
     async def async_turn_on(self) -> None:
         """Turn this zone on."""
-        await self.coordinator.api_client.update_live_device_zone(
-            self._serial, self._zone_id, on=True
-        )
-        await self.coordinator.async_refresh_after_control()
+        await self._async_write(on=True)
 
     async def async_turn_off(self) -> None:
         """Turn this zone off."""
-        await self.coordinator.api_client.update_live_device_zone(
-            self._serial, self._zone_id, on=False
-        )
-        await self.coordinator.async_refresh_after_control()
+        await self._async_write(on=False)
+
+    async def async_toggle(self) -> None:
+        """Toggle, unless an official-API outage leaves the state unknown."""
+        self._check_can_toggle(self.hvac_mode)
+        await super().async_toggle()

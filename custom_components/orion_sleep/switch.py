@@ -36,7 +36,18 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
+class OrionSwitchEntity(OrionBaseEntity, SwitchEntity):
+    """Base for the switches, which are all controls."""
+
+    _is_app_control = True
+
+    async def async_toggle(self, **kwargs: Any) -> None:
+        """Toggle, unless an official-API outage leaves the state unknown."""
+        self._check_can_toggle(self.is_on)
+        await super().async_toggle(**kwargs)
+
+
+class OrionPowerSwitch(OrionSwitchEntity):
     """Switch to turn the Orion mattress topper on/off.
 
     Uses the canonical power primitive `PUT /v1/devices/{id}/live` to
@@ -58,10 +69,15 @@ class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
     ) -> None:
         super().__init__(coordinator, device_id)
         self._attr_unique_id = f"{device_id}_power"
+        # In official mode the bed list can get lost later on; the serial number
+        # and zones needed for a command stay the same.
+        self._device_at_setup = self._device() if coordinator.official else None
 
     @property
     def is_on(self) -> bool | None:
         """Return True if the device is on."""
+        if not self._is_source_available():
+            return None
         return self.coordinator.is_device_on(self._device_id)
 
     def _device(self) -> dict | None:
@@ -73,7 +89,7 @@ class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
 
     async def _set_power(self, on: bool) -> None:
         """Send on=<bool> to every zone via PUT /v1/devices/{serial}/live."""
-        device = self._device()
+        device = self._device() or self._device_at_setup
         if not device:
             return
         # The /live endpoints use serial_number in the path, NOT the UUID.
@@ -81,9 +97,11 @@ class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
         zone_ids = [z.get("id") for z in device.get("zones", []) if z.get("id")]
         if not serial or not zone_ids:
             return
-        await self.coordinator.api_client.update_live_device_zones(
-            device_serial=serial,
-            zones=[{"id": zid, "on": on} for zid in zone_ids],
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.update_live_device_zones(
+                device_serial=serial,
+                zones=[{"id": zid, "on": on} for zid in zone_ids],
+            )
         )
         await self.coordinator.async_refresh_after_control()
 
@@ -96,7 +114,7 @@ class OrionPowerSwitch(OrionBaseEntity, SwitchEntity):
         await self._set_power(False)
 
 
-class OrionAwayModeSwitch(OrionBaseEntity, SwitchEntity):
+class OrionAwayModeSwitch(OrionSwitchEntity):
     """Switch to control the user's away mode.
 
     When away mode is ON, the user is marked as away and the device
@@ -131,6 +149,8 @@ class OrionAwayModeSwitch(OrionBaseEntity, SwitchEntity):
     @property
     def is_on(self) -> bool | None:
         """Return True if the user is currently marked away."""
+        if not self._is_source_available():
+            return None
         return self.coordinator.is_user_away(self._device_id)
 
     async def _set_away(self, is_away: bool) -> None:
@@ -144,10 +164,13 @@ class OrionAwayModeSwitch(OrionBaseEntity, SwitchEntity):
         """
         from .api import OrionApiError
 
+        self.coordinator.require_app_user()
         try:
-            await self.coordinator.api_client.set_user_away(
-                user_id=self.coordinator.user_id,
-                is_away=is_away,
+            await self.coordinator.async_app_write(
+                self.coordinator.api_client.set_user_away(
+                    user_id=self.coordinator.user_id,
+                    is_away=is_away,
+                )
             )
         except OrionApiError as err:
             message = str(err)
@@ -169,15 +192,15 @@ class OrionAwayModeSwitch(OrionBaseEntity, SwitchEntity):
         await self._set_away(False)
 
 
-class OrionScheduleSwitch(OrionBaseEntity, SwitchEntity):
+class OrionScheduleSwitch(OrionSwitchEntity):
     """Switch entity for sleep schedule active state.
 
     Real schedule data is keyed by user_id, with each day having
     bedtime_is_active and wakeup_is_active fields. This switch reflects
-    whether today's schedule has bedtime_is_active set.
+    whether today's schedule has bedtime_is_active set, in the app API's
+    schedule because that is the one it changes.
     """
 
-    _official_source = "schedules"
     _attr_translation_key = "sleep_schedule"
     _attr_icon = "mdi:calendar-clock"
 
@@ -192,21 +215,28 @@ class OrionScheduleSwitch(OrionBaseEntity, SwitchEntity):
     @property
     def is_on(self) -> bool | None:
         """Return True if today's sleep schedule is active."""
-        schedule = self.coordinator.get_today_schedule()
+        schedule = self.coordinator.get_app_schedule()
         if not schedule:
             return None
-        return schedule.get("bedtime_is_active", False)
+        unset = None if self.coordinator.official else False
+        return schedule.get("bedtime_is_active", unset)
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable the sleep schedule."""
-        await self.coordinator.api_client.update_sleep_schedule(
-            {"enabled": True}, action="enable"
+        self.coordinator.require_app_user()
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.update_sleep_schedule(
+                {"enabled": True}, action="enable"
+            )
         )
         await self.coordinator.async_refresh_after_control(live_only=False)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable the sleep schedule."""
-        await self.coordinator.api_client.update_sleep_schedule(
-            {"enabled": False}, action="disable"
+        self.coordinator.require_app_user()
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.update_sleep_schedule(
+                {"enabled": False}, action="disable"
+            )
         )
         await self.coordinator.async_refresh_after_control(live_only=False)

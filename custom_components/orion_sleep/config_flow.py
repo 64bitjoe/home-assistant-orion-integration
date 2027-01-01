@@ -584,18 +584,33 @@ class OrionSleepOptionsFlow(OptionsFlow):
         client = OfficialApiClient(async_get_clientsession(self.hass), key)
         try:
             payload = await client.get_devices()
-            seen = {d.get("id") for d in normalize_devices(payload)}
+            serials = {
+                d.get("id"): d.get("serial_number") for d in normalize_devices(payload)
+            }
         except (OfficialApiError, UnexpectedShape) as err:
             return next(name for cls, name in _OFFICIAL_ERRORS if isinstance(err, cls))
 
+        seen = serials.keys()
         coordinator = getattr(self._config_entry, "runtime_data", None)
-        loaded = {d["id"] for d in coordinator.devices} if coordinator else set()
+        loaded = (
+            {d["id"]: d.get("serial_number") for d in coordinator.devices}
+            if coordinator
+            else {}
+        )
+        configured = loaded or self._registered_beds()
         if loaded and not is_partner:
             # Every bed in use must be there, or its entities would go dead.
-            if not loaded <= seen:
+            if not loaded.keys() <= seen:
                 return "bed_not_found"
-        elif not (loaded or self._registered_ids()) & seen:
+        elif not configured.keys() & seen:
             return "bed_not_found"
+        # Controls reach the bed by this number. A partner key is not used for them.
+        if not is_partner and any(
+            serial and serials[bed] != serial
+            for bed, serial in configured.items()
+            if bed in seen
+        ):
+            return "serial_mismatch"
 
         if coordinator is None:
             return None
@@ -610,13 +625,13 @@ class OrionSleepOptionsFlow(OptionsFlow):
             return "wrong_account"
         return None
 
-    def _registered_ids(self) -> set[str]:
-        """Bed ids known from earlier runs, for when the entry is not loaded."""
+    def _registered_beds(self) -> dict[str, str | None]:
+        """Ids and serial numbers from earlier runs, for an entry not loaded."""
         devices = dr.async_entries_for_config_entry(
             dr.async_get(self.hass), self._config_entry.entry_id
         )
         return {
-            identifier
+            identifier: device.serial_number
             for device in devices
             for domain, identifier in device.identifiers
             if domain == DOMAIN

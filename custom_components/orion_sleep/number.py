@@ -8,6 +8,7 @@ from typing import Any
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .coordinator import OrionDataUpdateCoordinator
@@ -72,7 +73,7 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
     schedule update for today's day-of-week.
     """
 
-    _official_source = "schedules"
+    _is_app_control = True
     _attr_native_min_value = -10
     _attr_native_max_value = 10
     _attr_native_step = 1
@@ -96,7 +97,7 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
     @property
     def native_value(self) -> float | None:
         """Return the current offset value from today's schedule."""
-        schedule = self.coordinator.get_today_schedule()
+        schedule = self.coordinator.get_app_schedule()
         if not schedule:
             return None
         celsius = schedule.get(self._schedule_field)
@@ -109,20 +110,29 @@ class OrionTempOffsetNumber(OrionBaseEntity, NumberEntity):
             _LOGGER.error("Could not convert offset %s to Celsius", value)
             return
 
-        schedule = self.coordinator.get_today_schedule()
+        self.coordinator.require_app_user()
+        # The dict on display also names the day to write, so both always match.
+        schedule = self.coordinator.get_app_schedule()
+        if self.coordinator.official and (schedule or {}).get("day") is None:
+            raise HomeAssistantError(
+                "Today's schedule could not be read from Orion, so nothing was "
+                "changed. This is retried automatically; try again in a few minutes."
+            )
         if not schedule:
             _LOGGER.error("No schedule available to update")
             return
 
-        day = await self.coordinator.async_get_schedule_day()
+        day = schedule.get("day")
         if day is None:
             _LOGGER.error("No day field in today's schedule")
             return
 
-        await self.coordinator.api_client.update_schedule_temperature(
-            day=day,
-            field=self._schedule_field,
-            celsius=celsius,
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.update_schedule_temperature(
+                day=day,
+                field=self._schedule_field,
+                celsius=celsius,
+            )
         )
         await self.coordinator.async_refresh_after_control(live_only=False)
 
@@ -131,6 +141,7 @@ class OrionLedBrightnessNumber(OrionBaseEntity, NumberEntity):
     """LED brightness (0-100). Reads live state; writes via device_action."""
 
     _official_source = "live"
+    _is_app_control = True
     _attr_native_min_value = 0
     _attr_native_max_value = 100
     _attr_native_step = 1
@@ -148,10 +159,14 @@ class OrionLedBrightnessNumber(OrionBaseEntity, NumberEntity):
 
     @property
     def native_value(self) -> float | None:
+        if not self._is_source_available():
+            return None
         return self.coordinator.led_brightness(self._device_id)
 
     async def async_set_native_value(self, value: float) -> None:
-        await self.coordinator.api_client.device_action(
-            self._device_id, "device_led_brightness", value=int(value)
+        await self.coordinator.async_app_write(
+            self.coordinator.api_client.device_action(
+                self._device_id, "device_led_brightness", value=int(value)
+            )
         )
         await self.coordinator.async_refresh_after_control()
