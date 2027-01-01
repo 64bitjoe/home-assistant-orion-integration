@@ -185,9 +185,11 @@ async def test_state_is_unknown_after_a_command_while_the_key_rests(
     refuse(clouds)
     await advance(hass, freezer, 15)
     assert state(hass, POWER) == "on"
+    clouds.calls.clear()
     for entity in (POWER, AWAY):  # and there is nothing to wait for
         assert (await start(hass, "switch.turn_off", entity)).done()
         assert state(hass, entity) == "unknown"
+    assert clouds.official_calls() == []
 
 
 async def test_read_in_flight_during_a_command_is_not_newer(hass, clouds):
@@ -337,6 +339,26 @@ async def test_each_of_two_commands_keeps_its_own_limit(hass, clouds, freezer):
     assert state(hass, CLIMATE_A) == "unknown"
 
 
+@pytest.mark.parametrize("entity", [POWER, CLIMATE_A])
+async def test_toggle_is_refused_once_the_earlier_command_gives_up(
+    hass, clouds, freezer, entity
+):
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.gate = asyncio.Event()
+    clouds.calls.clear()
+    domain = entity.partition(".")[0]
+    first = await start(hass, f"{domain}.turn_off", entity)
+    await pass_time(hass, freezer, 3)
+    second = await start(hass, f"{domain}.toggle", entity)
+    assert not second.done()
+    await pass_time(hass, freezer, 2)
+    assert first.done()
+    assert second.done()  # and does not start a limit of its own
+    with pytest.raises(HomeAssistantError, match="not known"):
+        second.result()
+    assert len(writes(clouds)) == 1
+
+
 async def test_command_during_an_older_commands_read(hass, clouds):
     """The second one waits for a read of its own, and nothing flickers."""
     await setup(hass, make_entry(hass, official_api_key=KEY))
@@ -468,6 +490,10 @@ async def test_endless_commands_stay_within_the_request_limit(
         assert state(hass, entity) != "unknown"
     assert sent > 15
     assert len(clouds.official_calls()) < 100
+    # After a quiet minute, commands are quick again.
+    await advance(hass, freezer, 75)
+    for _ in range(3):
+        assert (await start(hass, "switch.turn_on", entity)).done()
 
 
 async def test_second_read_after_a_command(hass, clouds, freezer):
