@@ -26,7 +26,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
-from .websocket import OrionWebSocketManager, OrionWsState, _build_ssl_context
+from .websocket import OrionWebSocketManager, OrionWsState
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
         # Live WebSocket manager — one connection per device serial.
         self._ws_manager: OrionWebSocketManager = OrionWebSocketManager(
+            hass=hass,
             session=async_get_clientsession(hass),
             api_client=api_client,
             on_message=self._handle_ws_message,
@@ -93,13 +94,6 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
     async def _async_setup(self) -> None:
         """Load one-time data: user profile, device list."""
-        # Build the WS SSL context off the event loop — ssl.create_default_
-        # context() does blocking disk I/O (loads CA certs) which Home
-        # Assistant forbids inside the loop. Done once here and shared by
-        # every per-device WebSocket client.
-        ssl_context = await self.hass.async_add_executor_job(_build_ssl_context)
-        self._ws_manager.set_ssl_context(ssl_context)
-
         try:
             self.user = await self.api_client.get_current_user()
             self.user_id = self.user.get("id", "")
