@@ -1,0 +1,286 @@
+{
+ "devices": [
+  [
+   "orion_sleep",
+   "11111111-1111-4111-8111-111111111111"
+  ],
+  [
+   "orion_sleep",
+   "11111111-1111-4111-8111-111111111111_zone_a"
+  ],
+  [
+   "orion_sleep",
+   "11111111-1111-4111-8111-111111111111_zone_b"
+  ]
+ ],
+ "entities": [
+  [
+   "11111111-1111-4111-8111-111111111111_awake_time_zone_a",
+   "sensor.side_a_awake_time_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_awake_time_zone_b",
+   "sensor.side_b_awake_time_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_away_mode",
+   "switch.invented_bed_away_mode"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_bedtime",
+   "sensor.invented_bed_bedtime"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_bedtime_temp",
+   "sensor.invented_bed_bedtime_temperature"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_bedtime_temp_offset",
+   "number.invented_bed_bedtime_temperature_offset"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_body_movement_rate_zone_a",
+   "sensor.side_a_body_movement_rate_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_body_movement_rate_zone_b",
+   "sensor.side_b_body_movement_rate_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_breath_rate_zone_a",
+   "sensor.side_a_breath_rate_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_breath_rate_zone_b",
+   "sensor.side_b_breath_rate_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_climate_zone_a",
+   "climate.side_a_bed_climate_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_climate_zone_b",
+   "climate.side_b_bed_climate_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_current_temp_offset_zone_a",
+   "sensor.side_a_current_temperature_offset_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_current_temp_offset_zone_b",
+   "sensor.side_b_current_temperature_offset_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_deep_sleep_time_zone_a",
+   "sensor.side_a_deep_sleep_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_deep_sleep_time_zone_b",
+   "sensor.side_b_deep_sleep_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_firmware_version",
+   "sensor.invented_bed_firmware_version"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_heart_rate_avg_zone_a",
+   "sensor.side_a_heart_rate_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_heart_rate_avg_zone_b",
+   "sensor.side_b_heart_rate_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_hrv_zone_a",
+   "sensor.side_a_hrv_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_hrv_zone_b",
+   "sensor.side_b_hrv_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_led_brightness",
+   "number.invented_bed_led_brightness"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_light_sleep_time_zone_a",
+   "sensor.side_a_light_sleep_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_light_sleep_time_zone_b",
+   "sensor.side_b_light_sleep_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_phase_1_temp_offset",
+   "number.invented_bed_asleep_phase_1_offset"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_phase_2_temp_offset",
+   "number.invented_bed_asleep_phase_2_offset"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_power",
+   "switch.invented_bed_power"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_problem",
+   "binary_sensor.invented_bed_problem"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_reboot",
+   "button.invented_bed_reboot"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_rem_sleep_time_zone_a",
+   "sensor.side_a_rem_sleep_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_rem_sleep_time_zone_b",
+   "sensor.side_b_rem_sleep_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_restless_time_zone_a",
+   "sensor.side_a_restless_time_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_restless_time_zone_b",
+   "sensor.side_b_restless_time_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_schedule_duration",
+   "sensor.invented_bed_schedule_duration"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor1_live_breath_rate",
+   "sensor.invented_bed_sensor_1_breath_rate"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor1_live_heart_rate",
+   "sensor.invented_bed_sensor_1_heart_rate"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor1_on_bed",
+   "binary_sensor.invented_bed_sensor_1_on_bed"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor1_sensor_status",
+   "sensor.invented_bed_sensor_1_status"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor2_live_breath_rate",
+   "sensor.invented_bed_sensor_2_breath_rate"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor2_live_heart_rate",
+   "sensor.invented_bed_sensor_2_heart_rate"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor2_on_bed",
+   "binary_sensor.invented_bed_sensor_2_on_bed"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sensor2_sensor_status",
+   "sensor.invented_bed_sensor_2_status"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_session_active_zone_a",
+   "binary_sensor.side_a_sleep_session_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_session_active_zone_b",
+   "binary_sensor.side_b_sleep_session_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sleep_schedule",
+   "switch.invented_bed_sleep_schedule"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_sleep_score",
+   "sensor.invented_bed_sleep_score"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_total_sleep_time_zone_a",
+   "sensor.side_a_total_sleep_time_zone_a"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_total_sleep_time_zone_b",
+   "sensor.side_b_total_sleep_time_zone_b"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_wakeup_temp",
+   "sensor.invented_bed_wake_up_temperature"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_wakeup_temp_offset",
+   "number.invented_bed_wake_up_temperature_offset"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_wakeup_time",
+   "sensor.invented_bed_wake_up_time"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_websocket_state",
+   "sensor.invented_bed_live_connection"
+  ],
+  [
+   "11111111-1111-4111-8111-111111111111_wifi_signal",
+   "sensor.invented_bed_wi_fi_signal"
+  ]
+ ],
+ "entry_unique_id": "invented@example.com",
+ "states": {
+  "binary_sensor.invented_bed_problem": "off",
+  "binary_sensor.invented_bed_sensor_1_on_bed": "on",
+  "binary_sensor.invented_bed_sensor_2_on_bed": "off",
+  "binary_sensor.side_a_sleep_session_zone_a": "off",
+  "binary_sensor.side_b_sleep_session_zone_b": "off",
+  "button.invented_bed_reboot": "unknown",
+  "climate.side_a_bed_climate_zone_a": "heat_cool",
+  "climate.side_b_bed_climate_zone_b": "off",
+  "number.invented_bed_asleep_phase_1_offset": "-2",
+  "number.invented_bed_asleep_phase_2_offset": "-3",
+  "number.invented_bed_bedtime_temperature_offset": "-1",
+  "number.invented_bed_led_brightness": "77",
+  "number.invented_bed_wake_up_temperature_offset": "1",
+  "sensor.invented_bed_bedtime": "22:15",
+  "sensor.invented_bed_bedtime_temperature": "26.0",
+  "sensor.invented_bed_firmware_version": "9.9.1",
+  "sensor.invented_bed_live_connection": "stopped",
+  "sensor.invented_bed_schedule_duration": "8h 0m",
+  "sensor.invented_bed_sensor_1_breath_rate": "14",
+  "sensor.invented_bed_sensor_1_heart_rate": "58",
+  "sensor.invented_bed_sensor_1_status": "normal",
+  "sensor.invented_bed_sensor_2_breath_rate": "unknown",
+  "sensor.invented_bed_sensor_2_heart_rate": "unknown",
+  "sensor.invented_bed_sensor_2_status": "left_bed",
+  "sensor.invented_bed_sleep_score": "50",
+  "sensor.invented_bed_wake_up_temperature": "29.0",
+  "sensor.invented_bed_wake_up_time": "06:15",
+  "sensor.invented_bed_wi_fi_signal": "-51",
+  "sensor.side_a_awake_time_zone_a": "unknown",
+  "sensor.side_a_body_movement_rate_zone_a": "unknown",
+  "sensor.side_a_breath_rate_zone_a": "unknown",
+  "sensor.side_a_current_temperature_offset_zone_a": "-1",
+  "sensor.side_a_deep_sleep_zone_a": "unknown",
+  "sensor.side_a_heart_rate_zone_a": "61",
+  "sensor.side_a_hrv_zone_a": "unknown",
+  "sensor.side_a_light_sleep_zone_a": "unknown",
+  "sensor.side_a_rem_sleep_zone_a": "unknown",
+  "sensor.side_a_restless_time_zone_a": "unknown",
+  "sensor.side_a_total_sleep_time_zone_a": "1h 40m",
+  "sensor.side_b_awake_time_zone_b": "unknown",
+  "sensor.side_b_body_movement_rate_zone_b": "unknown",
+  "sensor.side_b_breath_rate_zone_b": "unknown",
+  "sensor.side_b_current_temperature_offset_zone_b": "unknown",
+  "sensor.side_b_deep_sleep_zone_b": "unknown",
+  "sensor.side_b_heart_rate_zone_b": "unknown",
+  "sensor.side_b_hrv_zone_b": "unknown",
+  "sensor.side_b_light_sleep_zone_b": "unknown",
+  "sensor.side_b_rem_sleep_zone_b": "unknown",
+  "sensor.side_b_restless_time_zone_b": "unknown",
+  "sensor.side_b_total_sleep_time_zone_b": "unknown",
+  "switch.invented_bed_away_mode": "off",
+  "switch.invented_bed_power": "on",
+  "switch.invented_bed_sleep_schedule": "on"
+ }
+}
