@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
 from datetime import datetime, timedelta
 from time import monotonic
@@ -60,11 +61,14 @@ LIVE_INTERVAL = timedelta(seconds=15)
 LIVE_MAX_AGE = 120.0
 # Each command is followed by a read at once, and by a second one this long after
 # it, in case the first came before the bed had reacted. Commands given in the
-# meantime share that second read. Live state, and everything else.
-LIVE_COOLDOWN = 3.0
+# meantime share that second read. What the command changes, and everything else.
+PROMPT_COOLDOWN = 3.0
 FULL_COOLDOWN = 10.0
-# How long a control may show the state from before a command while the new one
-# is being read. After this it shows "unknown" instead.
+# So many reads a minute may ignore PROMPT_COOLDOWN for a new command. Further
+# commands wait for it, to stay inside Orion's limit of 120 requests a minute.
+EARLY_READS_PER_MINUTE = 15
+# How long a command may wait for its effect to be read. Until then the control
+# shows the state from before the command, and after it "unknown".
 PUBLISH_GRACE = 5.0
 # First retry after a temporary failure; doubles up to the polling interval.
 RETRY_DELAY = 60.0
@@ -101,30 +105,56 @@ API_TIME_ZONE = "America/Los_Angeles"
 
 
 class _ReadsAfterCommand:
-    """Runs one kind of read after commands, in the background, one at a time."""
+    """Runs one kind of read after commands, in the background, one at a time.
+
+    Commands wait for a prompt kind, so the cooldown does not hold up its first
+    read after a command.
+    """
 
     def __init__(
         self,
         reader: OfficialReader,
         function: Callable[[], Awaitable[None]],
         cooldown: float,
+        is_prompt: bool = False,
     ) -> None:
         self._reader = reader
         self._function = function
         self._cooldown = cooldown
+        self._is_prompt = is_prompt
         self._due = 0
+        self._is_running = False
         self._unsub_cooldown: Callable[[], None] | None = None
-        self.is_running = False
+
+    @property
+    def is_awaited(self) -> bool:
+        """Whether the first read after the last command has yet to finish."""
+        return self._due == 2 or (self._is_running and self._due == 1)
 
     @callback
-    def async_request(self) -> None:
+    def async_request(self, reads: int = 2) -> None:
         # A read that is running now may have begun before the command.
-        self._due = 2
+        self._due = max(self._due, reads)
+        self._async_skip_cooldown()
         self._async_run_next()
 
     @callback
     def async_stop(self) -> None:
         self._due = 0
+        self._async_end_cooldown()
+
+    @callback
+    def _async_skip_cooldown(self) -> None:
+        if (
+            self._is_prompt
+            and self._due == 2
+            and self._unsub_cooldown is not None
+            and self._reader.may_read_early()
+        ):
+            self._async_end_cooldown()
+
+    @callback
+    def _async_end_cooldown(self) -> None:
         if self._unsub_cooldown is not None:
             self._unsub_cooldown()
             self._unsub_cooldown = None
@@ -133,20 +163,19 @@ class _ReadsAfterCommand:
     def _async_run_next(self, _now: datetime | None = None) -> None:
         if _now is not None:
             self._unsub_cooldown = None
-        if not self._due or self.is_running or self._unsub_cooldown is not None:
+        if not self._due or self._is_running or self._unsub_cooldown is not None:
             return
         self._due -= 1
-        self.is_running = True
+        self._is_running = True
         self._reader.async_create_task(self._run(), "orion_sleep read after command")
 
     async def _run(self) -> None:
-        commands = self._reader.commands
         try:
             await self._function()
         except Exception:
             _LOGGER.exception("Reading the Orion state after a command failed")
         finally:
-            self.is_running = False
+            self._is_running = False
         if self._reader.is_stopped:
             return
         self._unsub_cooldown = async_call_later(
@@ -154,7 +183,10 @@ class _ReadsAfterCommand:
             self._cooldown,
             HassJob(self._async_run_next, cancel_on_shutdown=True),
         )
-        self._reader.async_read_after_command_done(commands)
+        # A command may have come during this read, and needs one of its own.
+        self._async_skip_cooldown()
+        self._async_run_next()
+        self._reader.async_read_after_command_done()
 
 
 class OfficialReader:
@@ -198,7 +230,10 @@ class OfficialReader:
         self.commands = 0
         self._commanded: dict[str, int] = {}
         self._commands_before: dict[str, int] = {}
-        self._unsub_grace: Callable[[], None] | None = None
+        # What is being read for a command that is still waiting for it.
+        self._awaited: set[str] = set()
+        self._wake = asyncio.Event()
+        self._early_reads: deque[float] = deque()
 
         # Today's schedule in the app API. Not in the coordinator's data, which
         # is only replaced at the end of a refresh.
@@ -211,8 +246,9 @@ class OfficialReader:
 
         self._live_lock = asyncio.Lock()
         self._unsub_live: Callable[[], None] | None = None
-        self._live_after_command = _ReadsAfterCommand(
-            self, self.async_poll_live, LIVE_COOLDOWN
+        self._live_after_command, self._away_after_command, self._app_after_command = (
+            _ReadsAfterCommand(self, function, PROMPT_COOLDOWN, is_prompt=True)
+            for function in (self.async_poll_live, self._poll_away, self._read_app)
         )
         self._full_after_command = _ReadsAfterCommand(
             self, coordinator.async_refresh, FULL_COOLDOWN
@@ -240,9 +276,14 @@ class OfficialReader:
             self._unsub_live()
             self._unsub_live = None
         self._cancel_key_retry()
-        self._live_after_command.async_stop()
-        self._full_after_command.async_stop()
-        self._end_grace()
+        for reads in (
+            self._live_after_command,
+            self._away_after_command,
+            self._app_after_command,
+            self._full_after_command,
+        ):
+            reads.async_stop()
+        self.async_wake_commands()
         self._set_issue("official_key_invalid", False)
         self._set_issue("official_partner_key_invalid", False)
 
@@ -269,11 +310,19 @@ class OfficialReader:
         """Read the live state of every bed now and update the entities."""
         if self._is_key_resting:
             return
+        failing = self._failing_since.keys() & self._live_sources()
         try:
             await self._read_live(tests_key=True)
         except OfficialAuthError:
             self._on_key_refused()
         self._coordinator.async_update_listeners()
+        # After an outage the next slow refresh can be a long way off.
+        others = self._failing_since.keys() - self._live_sources() - {APP_SCHEDULE}
+        if failing - self._failing_since.keys() and others and not self._stopped:
+            self._full_after_command.async_request(reads=1)
+
+    def _live_sources(self) -> set[str]:
+        return {f"live:{device_id}" for device_id in self._device_ids()}
 
     async def _read_live(self, tests_key: bool = False) -> None:
         coordinator = self._coordinator
@@ -300,44 +349,72 @@ class OfficialReader:
             return
         self.commands += 1
         self._commanded.update(dict.fromkeys(changed, self.commands))
-        if self._unsub_grace is None:
-            self._unsub_grace = async_call_later(
-                self.hass,
-                PUBLISH_GRACE,
-                HassJob(self._on_grace_over, cancel_on_shutdown=True),
-            )
+
+    async def async_show_effect(self, live_only: bool) -> None:
+        """Read what the command just noted has changed, and publish it.
+
+        Waits for that, so that a script can build on the new state, but not
+        longer than PUBLISH_GRACE. The reads are tasks of their own and go on
+        if the wait ends early. What is still old by then becomes unknown.
+        """
+        if self._stopped:
+            return
+        changed = {k for k, v in self._commanded.items() if v == self.commands}
+        if live_only:
+            reads = [self._live_after_command]
+        elif "away" in changed:
+            reads = [self._away_after_command, self._live_after_command]
+        else:
+            reads = [self._app_after_command]
+        self._awaited |= changed
+        try:
+            for read in reads:
+                read.async_request()
+            await self._wait_while(lambda: any(r.is_awaited for r in reads))
+        finally:
+            self._awaited -= changed
+            self._coordinator.async_update_listeners()
+            self.async_wake_commands()
+            if not live_only and not self._stopped:
+                self._full_after_command.async_request()
 
     @callback
-    def async_read_after_command(self, live_only: bool) -> None:
-        """Read the effect of a command without keeping the caller waiting."""
-        if not self._stopped:
-            reads = self._live_after_command if live_only else self._full_after_command
-            reads.async_request()
-
-    @callback
-    def async_read_after_command_done(self, commands: int) -> None:
-        """Publish the result. What is still old by now becomes unknown."""
-        if commands == self.commands and not (
-            self._live_after_command.is_running or self._full_after_command.is_running
-        ):
-            self._end_grace()
+    def async_read_after_command_done(self) -> None:
+        # Its command may have given up by now, so publish here as well.
         self._coordinator.async_update_listeners()
+        self.async_wake_commands()
 
-    @property
-    def is_awaiting_state(self) -> bool:
-        """Whether controls with an old reading should wait before saying so."""
-        return self._unsub_grace is not None
+    def is_awaiting(self, changed_by: tuple[str, ...]) -> bool:
+        """Whether a command that matters is waiting for its effect."""
+        return not self._awaited.isdisjoint(changed_by)
+
+    async def async_wait_for_commands(self, changed_by: tuple[str, ...]) -> None:
+        """Let earlier commands finish, for one that builds on their effect."""
+        await self._wait_while(lambda: self.is_awaiting(changed_by))
+
+    async def _wait_while(self, condition: Callable[[], bool]) -> None:
+        try:
+            async with asyncio.timeout(PUBLISH_GRACE):
+                while condition() and not self._stopped:
+                    await self._wake.wait()
+        except TimeoutError:
+            pass
 
     @callback
-    def _on_grace_over(self, _now: datetime) -> None:
-        self._unsub_grace = None
-        self._coordinator.async_update_listeners()
+    def async_wake_commands(self) -> None:
+        """Let waiting commands look again whether they can finish."""
+        self._wake.set()
+        self._wake = asyncio.Event()
 
-    @callback
-    def _end_grace(self) -> None:
-        if self._unsub_grace is not None:
-            self._unsub_grace()
-            self._unsub_grace = None
+    def may_read_early(self) -> bool:
+        """Spend one of the reads that may ignore the cooldown, if any is left."""
+        now = monotonic()
+        while self._early_reads and now - self._early_reads[0] >= 60:
+            self._early_reads.popleft()
+        if len(self._early_reads) >= EARLY_READS_PER_MINUTE:
+            return False
+        self._early_reads.append(now)
+        return True
 
     # ── Slow refresh ──────────────────────────────────────────────────
 
@@ -387,14 +464,7 @@ class OfficialReader:
             }
 
         await self._read_live()
-
-        away = await self._read(
-            "away",
-            client.get_sleep_configuration(),
-            lambda raw: (normalize.normalize_away(raw),),
-        )
-        if away is not None:
-            (self.is_away,) = away
+        await self._read_away()
 
         schedules = await self._read(
             "schedules", client.get_schedules(), normalize.normalize_schedules
@@ -407,6 +477,19 @@ class OfficialReader:
         )
         if insights is not None:
             data["insights"] = insights
+
+    async def _read_away(self) -> None:
+        away = await self._read(
+            "away",
+            self._client.get_sleep_configuration(),
+            lambda raw: (normalize.normalize_away(raw),),
+        )
+        if away is not None:
+            (self.is_away,) = away
+
+    async def _poll_away(self) -> None:
+        if not self._is_key_resting:
+            await self._read_away()
 
     async def _read_partner(self, data: dict) -> None:
         """The other side's nights: official partner key, else linked app account."""
@@ -514,6 +597,8 @@ class OfficialReader:
             self._retry_wanted = True
             return
         self._failing_since.pop(APP_SCHEDULE, None)
+        if commands < self._commands_before.get(APP_SCHEDULE, 0):
+            return  # a later read was faster and knows better
         self._read_at[APP_SCHEDULE] = monotonic()
         self._commands_before[APP_SCHEDULE] = commands
         self.app_schedule = schedule
@@ -549,7 +634,7 @@ class OfficialReader:
         *,
         tests_key: bool = False,
     ) -> _T | None:
-        """Run one read. None means it failed.
+        """Run one read. None means it failed, or a later one came first.
 
         With ``tests_key`` a 401 is raised, as it may concern the key itself.
         """
@@ -582,6 +667,8 @@ class OfficialReader:
             _LOGGER.info(
                 "Official Orion API: reading %s works again", source.partition(":")[0]
             )
+        if commands < self._commands_before.get(source, 0):
+            return None  # a later read was faster and knows better
         self._read_at[source] = monotonic()
         self._commands_before[source] = commands
         return result

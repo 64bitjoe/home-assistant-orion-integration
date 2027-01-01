@@ -47,6 +47,11 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
             return True
         return super().available and self._is_source_available()
 
+    async def _async_wait_for_commands(self) -> None:
+        """Let a command that is still being read back settle the state first."""
+        if self.coordinator.official:
+            await self.coordinator.official.async_wait_for_commands(self._changed_by)
+
     def _check_can_toggle(self, state: object) -> None:
         """Refuse to toggle an unknown state: the direction would be a guess."""
         if self.coordinator.official and state is None:
@@ -75,9 +80,8 @@ class OrionBaseEntity(CoordinatorEntity[OrionDataUpdateCoordinator]):
         """Skip the short "unknown" between a command and its reading."""
         official = self.coordinator.official
         if (
-            self._changed_by
-            and official
-            and official.is_awaiting_state
+            official
+            and official.is_awaiting(self._changed_by)
             and not self._is_state_current()
         ):
             return

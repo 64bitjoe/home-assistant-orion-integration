@@ -180,5 +180,6 @@ class OrionZoneClimateEntity(OrionBaseEntity, ClimateEntity):
 
     async def async_toggle(self) -> None:
         """Toggle, unless an official-API outage leaves the state unknown."""
+        await self._async_wait_for_commands()
         self._check_can_toggle(self.hvac_mode)
         await super().async_toggle()

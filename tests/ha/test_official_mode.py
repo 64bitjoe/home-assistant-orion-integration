@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import pathlib
@@ -319,11 +320,20 @@ async def test_control_uses_app_api_then_refreshes_live(hass, clouds, freezer):
 async def test_a_burst_of_commands_shares_its_reads(hass, clouds, freezer):
     await setup(hass, make_entry(hass, official_api_key=KEY))
     clouds.calls.clear()
-    for _ in range(10):
-        await call(hass, "switch", "turn_off", "switch.invented_bed_power")
+    clouds.gate = asyncio.Event()
+    commands = asyncio.gather(
+        *(
+            call(hass, "switch", "turn_off", "switch.invented_bed_power")
+            for _ in range(10)
+        )
+    )
+    while len(clouds.app_calls("PUT")) < 10:
+        await asyncio.sleep(0)
+    clouds.gate.set()
+    await commands
+    assert len(clouds.official_calls()) == 2  # the second began after them all
     await advance(hass, freezer, 4, step=4)
-    assert len(clouds.app_calls("PUT")) == 10
-    assert len(clouds.official_calls()) == 2
+    assert len(clouds.official_calls()) == 3
 
 
 async def test_away_switch_writes_to_app_and_rereads(hass, clouds):

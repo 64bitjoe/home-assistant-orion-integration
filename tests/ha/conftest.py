@@ -58,6 +58,8 @@ class FakeClouds:
         self.raise_for: dict[str, Exception] = {}
         self.app_hang: set[str] = set()  # paths that answer after 2 s
         self.gate: asyncio.Event | None = None  # holds official answers back
+        self.delay = 0.0  # seconds before official answers; not with a frozen clock
+        self.slow: dict[str, float] = {}  # the same for one path
         self.app_user_id = fx.APP_OWNER_ID
         self.app_today = {
             "day": 4,
@@ -143,6 +145,8 @@ class FakeClouds:
         key = self._key_from_last_call()
         self.calls.append((method, f"official:{path}", key))
         self.queries.append(dict(url.query))
+        if seconds := self.slow.get(path, self.delay):
+            await asyncio.sleep(seconds)
         if self.gate is not None:
             await self.gate.wait()
         for prefix, err in self.raise_for.items():

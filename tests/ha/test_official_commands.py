@@ -49,8 +49,8 @@ async def settle():
         await asyncio.sleep(0)
 
 
-async def send(hass, service, entity, **data):
-    """Call a service that must return although reads are still hanging."""
+async def start(hass, service, entity, **data) -> asyncio.Task:
+    """Call a service and let it run until it finishes or waits for a reading."""
     task = hass.async_create_background_task(
         hass.services.async_call(
             *service.split("."), {"entity_id": entity, **data}, blocking=True
@@ -58,10 +58,7 @@ async def send(hass, service, entity, **data):
         "service call",
     )
     await settle()
-    if not task.done():
-        task.cancel()
-        pytest.fail(f"{service} waits for a reading")
-    task.result()
+    return task
 
 
 async def pass_time(hass, freezer, seconds):
@@ -102,6 +99,12 @@ def hold_one_read(clouds, path, then=lambda: None) -> tuple[asyncio.Event, list]
     for mock in clouds.mocker._mocks:
         mock.side_effect = wrap(mock.side_effect)
     return release, started
+
+
+def pending_timers() -> int:
+    return len(
+        [t for t in asyncio.get_running_loop()._scheduled if not t.cancelled()]
+    )
 
 
 def no_more_reads(clouds):
@@ -182,31 +185,49 @@ async def test_state_is_unknown_after_a_command_while_the_key_rests(
     refuse(clouds)
     await advance(hass, freezer, 15)
     assert state(hass, POWER) == "on"
-    await call(hass, "switch", "turn_off", POWER)
+    for entity in (POWER, AWAY):  # and there is nothing to wait for
+        assert (await start(hass, "switch.turn_off", entity)).done()
+        assert state(hass, entity) == "unknown"
+
+
+async def test_read_in_flight_during_a_command_is_not_newer(hass, clouds):
+    entry = make_entry(hass, official_api_key=KEY)
+    await setup(hass, entry)
+    release, started = hold_one_read(clouds, LIVE, lambda: no_more_reads(clouds))
+    hass.async_create_background_task(entry.runtime_data.async_refresh(), "refresh")
+    await settle()
+    assert started
+    task = await start(hass, "switch.turn_off", POWER)
+    assert not task.done()
+    release.set()
+    await task
     assert state(hass, POWER) == "unknown"
 
 
 @pytest.mark.parametrize(
-    ("path", "service", "entity", "data"),
+    ("path", "service", "entity", "data", "result"),
     [
-        (LIVE, "switch.turn_off", POWER, {}),
-        (AWAY_READ, "switch.turn_on", AWAY, {}),
-        (SCHEDULE_READ, "number.set_value", PHASE_1, {"value": 2}),
+        (AWAY_READ, "switch.turn_on", AWAY, {}, "on"),
+        (SCHEDULE_READ, "number.set_value", PHASE_1, {"value": 2}, "2"),
     ],
 )
-async def test_read_in_flight_during_a_command_is_not_newer(
-    hass, clouds, path, service, entity, data
+async def test_older_read_that_ends_later_is_ignored(
+    hass, clouds, path, service, entity, data, result
 ):
     entry = make_entry(hass, official_api_key=KEY)
     await setup(hass, entry)
-    release, started = hold_one_read(clouds, path, lambda: no_more_reads(clouds))
+    release, started = hold_one_read(clouds, path)
     hass.async_create_background_task(entry.runtime_data.async_refresh(), "refresh")
     await settle()
     assert started
-    await send(hass, service, entity, **data)
+    clouds.config = fx.sleep_configuration(is_away=True)
+    clouds.app_today = {**clouds.app_today, "phase_1_temp": 30.5}
+    assert (await start(hass, service, entity, **data)).done()
+    assert state(hass, entity) == result
+    no_more_reads(clouds)  # so that only the held answer is still to come
     release.set()
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert state(hass, entity) == "unknown"
+    assert state(hass, entity) == result
 
 
 @pytest.mark.parametrize("in_flight", [True, False])
@@ -222,10 +243,11 @@ async def test_no_flicker_in_normal_operation(hass, clouds, in_flight):
         assert started
     for zone in clouds.live["zones"]:
         zone["on"] = False
-    await send(hass, "switch.turn_off", POWER)
+    task = await start(hass, "switch.turn_off", POWER)
     if in_flight:
+        assert not task.done()
         release.set()
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await task
     assert seen == ["off"]
 
 
@@ -243,14 +265,95 @@ async def test_no_flicker_between_two_quick_commands(hass, clouds, freezer):
 async def test_hanging_read_does_not_keep_the_old_state_on_show(hass, clouds, freezer):
     await setup(hass, make_entry(hass, official_api_key=KEY))
     clouds.gate = asyncio.Event()
-    await send(hass, "switch.turn_on", AWAY)
+    task = await start(hass, "switch.turn_on", AWAY)
+    await pass_time(hass, freezer, 4)
+    assert not task.done()
     assert state(hass, AWAY) == "off"  # given a moment, to avoid flicker
-    await pass_time(hass, freezer, 5)
+    await pass_time(hass, freezer, 1)
+    assert task.done()
     assert state(hass, AWAY) == "unknown"
     clouds.config = fx.sleep_configuration(is_away=True)
-    clouds.gate.set()
+    clouds.gate.set()  # the read went on
     await hass.async_block_till_done(wait_background_tasks=True)
     assert state(hass, AWAY) == "on"
+
+
+@pytest.mark.parametrize(
+    ("path", "entity", "service", "result"),
+    [
+        (AWAY_READ, AWAY, "switch.turn_on", "on"),
+        (SCHEDULE_READ, SCHEDULE, "switch.turn_off", "off"),
+    ],
+)
+async def test_late_answer_is_published_by_itself(
+    hass, clouds, freezer, path, entity, service, result
+):
+    """Without the help of the full refresh, which hangs here."""
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.config = fx.sleep_configuration(is_away=True)
+    clouds.app_today = {**clouds.app_today, "bedtime_is_active": False}
+    release, started = hold_one_read(clouds, path)
+    task = await start(hass, service, entity)
+    assert started
+    clouds.gate = asyncio.Event()
+    await pass_time(hass, freezer, 5)
+    assert task.done()
+    assert state(hass, entity) == "unknown"
+    release.set()
+    await settle()
+    assert state(hass, entity) == result
+    clouds.gate.set()
+
+
+async def test_cancelled_call_does_not_cancel_the_read(hass, clouds):
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.calls.clear()
+    clouds.gate = asyncio.Event()
+    task = await start(hass, "switch.turn_off", POWER)
+    task.cancel()
+    await settle()
+    assert task.cancelled()
+    assert state(hass, POWER) == "unknown"
+    for zone in clouds.live["zones"]:
+        zone["on"] = False
+    clouds.gate.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(clouds.official_calls(LIVE)) == 1
+    assert state(hass, POWER) == "off"
+
+
+async def test_each_of_two_commands_keeps_its_own_limit(hass, clouds, freezer):
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.gate = asyncio.Event()
+    first = await start(hass, "switch.turn_off", POWER)
+    await pass_time(hass, freezer, 3)
+    second = await start(hass, "climate.turn_off", CLIMATE_A)
+    await pass_time(hass, freezer, 2)
+    assert first.done()
+    assert not second.done()
+    assert state(hass, POWER) == "unknown"  # although the second still waits
+    await pass_time(hass, freezer, 3)
+    assert second.done()
+    assert state(hass, CLIMATE_A) == "unknown"
+
+
+async def test_command_during_an_older_commands_read(hass, clouds):
+    """The second one waits for a read of its own, and nothing flickers."""
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    seen = record(hass, LED)
+    clouds.calls.clear()
+    release, _started = hold_one_read(clouds, LIVE)
+    clouds.live["led_brightness"] = 10
+    first = await start(hass, "number.set_value", LED, value=10)
+    clouds.live = {**clouds.live, "led_brightness": 20}
+    second = await start(hass, "number.set_value", LED, value=20)
+    assert not first.done()
+    assert not second.done()
+    release.set()
+    await first
+    await second
+    assert seen == ["20"]
+    assert len(clouds.official_calls(LIVE)) == 2
 
 
 # ── set_temperature always switches on ────────────────────────────────
@@ -274,7 +377,7 @@ async def test_set_temperature_never_leaves_a_side_off(
     assert [w[2] for w in writes(clouds)] == [{"on": True, "temp": 30.5}]
 
 
-# ── Commands return at once ───────────────────────────────────────────
+# ── Reads after commands ──────────────────────────────────────────────
 
 COMMANDS = [
     ("switch.turn_on", AWAY, {}),
@@ -287,21 +390,29 @@ COMMANDS = [
 
 
 @pytest.mark.parametrize(("service", "entity", "data"), COMMANDS)
-async def test_command_returns_while_the_official_api_hangs(
+async def test_unload_while_a_command_waits(
     hass, clouds, freezer, caplog, service, entity, data
 ):
     entry = make_entry(hass, official_api_key=KEY)
     await setup(hass, entry)
-    clouds.gate = asyncio.Event()
+    release, started = hold_one_read(
+        clouds, SCHEDULE_READ if entity in SCHEDULE_CONTROLS else LIVE
+    )
     clouds.calls.clear()
-    await send(hass, service, entity, **data)
+    timers = pending_timers()
+    task = await start(hass, service, entity, **data)
     assert len(writes(clouds)) == 1
-    assert len(clouds.official_calls()) == 1  # the refresh did start
+    assert started
+    assert not task.done()
+    assert pending_timers() > timers
 
     await hass.config_entries.async_unload(entry.entry_id)
     await settle()
+    assert task.done()  # without any time passing
+    task.result()
+    assert pending_timers() <= timers
+    release.set()
     assert not [t for t in asyncio.all_tasks() if "orion_sleep" in t.get_name()]
-    clouds.gate.set()
     clouds.calls.clear()
     await advance(hass, freezer, 900)
     assert clouds.calls == []
@@ -313,8 +424,11 @@ async def test_repeated_commands_do_not_overlap_their_reads(hass, clouds, freeze
     clouds.gate = asyncio.Event()
     clouds.calls.clear()
     for _ in range(3):
-        await send(hass, "switch.turn_on", AWAY)
+        task = await start(hass, "switch.turn_on", AWAY)
         await pass_time(hass, freezer, 11)
+        assert task.done()
+    for path in (LIVE, AWAY_READ):
+        assert len(clouds.official_calls(path)) == 1
     assert len(clouds.official_calls("/v1/devices")) == 1
     clouds.config = fx.sleep_configuration(is_away=True)
     clouds.gate.set()
@@ -324,18 +438,47 @@ async def test_repeated_commands_do_not_overlap_their_reads(hass, clouds, freeze
     assert len(clouds.official_calls("/v1/devices")) == 3
 
 
-@pytest.mark.parametrize(
-    ("entity", "path", "seconds"), [(AWAY, "/v1/devices", 9), (POWER, LIVE, 2)]
-)
-async def test_repeated_commands_leave_time_between_reads(
-    hass, clouds, freezer, entity, path, seconds
-):
+async def test_repeated_commands_leave_time_between_full_reads(hass, clouds, freezer):
     await setup(hass, make_entry(hass, official_api_key=KEY))
     clouds.calls.clear()
-    for _ in range(seconds):
-        await call(hass, "switch", "turn_on", entity)
+    for _ in range(7):
+        await call(hass, "switch", "turn_on", AWAY)
         await pass_time(hass, freezer, 1)
-    assert len(clouds.official_calls(path)) == 1
+    assert len(clouds.official_calls("/v1/insights")) == 1
+
+
+@pytest.mark.parametrize("entity", [POWER, AWAY])
+async def test_endless_commands_stay_within_the_request_limit(
+    hass, clouds, freezer, entity
+):
+    """Orion allows 120 a minute. Later commands are slowed, never unread."""
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.calls.clear()
+    sent = seconds = 0
+    while seconds < 60:
+        assert sent < 200
+        task = await start(hass, "switch.turn_on", entity)
+        sent += 1
+        waited = 0
+        while not task.done():
+            await pass_time(hass, freezer, 1)
+            waited += 1
+        assert waited <= 3
+        seconds += waited
+        assert state(hass, entity) != "unknown"
+    assert sent > 15
+    assert len(clouds.official_calls()) < 100
+
+
+async def test_second_read_after_a_command(hass, clouds, freezer):
+    """In case the first came before the bed had reacted."""
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.calls.clear()
+    await call(hass, "number", "set_value", LED, value=10)
+    clouds.live["led_brightness"] = 10
+    await pass_time(hass, freezer, 3)
+    assert state(hass, LED) == "10"
+    assert len(clouds.official_calls()) == 2
 
 
 @pytest.mark.parametrize(("service", "entity", "data"), COMMANDS)
@@ -356,12 +499,14 @@ async def test_offsets_can_be_set_together(hass, clouds):
     await setup(hass, make_entry(hass, official_api_key=KEY))
     clouds.calls.clear()
     release, started = hold_one_read(clouds, SCHEDULE_READ)
-    for entity in sorted(OFFSETS):
-        await send(hass, "number.set_value", entity, value=1)
+    tasks = [
+        await start(hass, "number.set_value", entity, value=1)
+        for entity in sorted(OFFSETS)
+    ]
     assert started
     assert [w[2]["schedules"][0]["day"] for w in writes(clouds)] == [4] * 4
     release.set()
-    await hass.async_block_till_done(wait_background_tasks=True)
+    await asyncio.gather(*tasks)
 
 
 async def test_unexpected_error_in_a_background_read(hass, clouds, freezer, caplog):
@@ -384,6 +529,33 @@ async def test_sensors_are_not_affected_by_a_command(hass, clouds):
     no_more_reads(clouds)
     await call(hass, "switch", "turn_off", POWER)
     assert state(hass, SENSOR_HR) == "58"
+
+
+# ── Recovery after an outage ──────────────────────────────────────────
+
+
+async def test_everything_recovers_soon_after_live_state(hass, clouds, freezer):
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    outage(clouds)
+    await advance(hass, freezer, 2100)
+    assert state(hass, AWAY) == "unknown"
+    clouds.fail.clear()
+    clouds.calls.clear()
+    await advance(hass, freezer, 30)
+    assert state(hass, AWAY) == "off"
+    assert state(hass, HR_A) == "55"
+    await advance(hass, freezer, 60)
+    assert len(clouds.official_calls("/v1/insights")) == 1
+
+
+async def test_live_hiccup_causes_no_full_refresh(hass, clouds, freezer):
+    await setup(hass, make_entry(hass, official_api_key=KEY))
+    clouds.calls.clear()
+    clouds.fail[LIVE] = (503, {})
+    await advance(hass, freezer, 15)
+    clouds.fail.clear()
+    await advance(hass, freezer, 60)
+    assert len(clouds.official_calls()) == len(clouds.official_calls(LIVE))
 
 
 # ── Power with an incomplete bed list ─────────────────────────────────

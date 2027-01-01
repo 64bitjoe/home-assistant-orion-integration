@@ -357,10 +357,10 @@ class OrionDataUpdateCoordinator(DataUpdateCoordinator[dict]):
 
         ``live_only`` is for commands to the bed itself. Away mode and the
         schedule are not part of live state and need a full refresh. In official
-        mode this does not wait for the reads, as that API may be hanging.
+        mode this waits a few seconds at most, as that API may be hanging.
         """
         if self.official:
-            self.official.async_read_after_command(live_only)
+            await self.official.async_show_effect(live_only)
             return
         await self.async_request_refresh()
 
