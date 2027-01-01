@@ -77,11 +77,14 @@ This is **stats only** — all control (climate, power, schedule) stays on your 
 
 Orion offers an official API with personal keys. Add one under **Settings > Devices & Services > Orion Sleep > Configure > Add or replace official Orion API key** and all readings come from that API. Create the key at [docs.orionsleep.com/api-keys](https://docs.orionsleep.com/api-keys), signed in to the same Orion account as this integration.
 
-- **Controls still use your Orion login**, so that login stays necessary. A command is followed by an immediate new reading.
+- **Controls still use your Orion login**, so that login stays necessary. If Orion ends it, Home Assistant asks you to sign in again. A command is followed by an immediate new reading.
+- Controls also keep working while the official API is down or refuses the key. Their state then shows as *unknown*; turn on/off and setting a value work, toggling does not.
+- The schedule sensors show tonight's schedule from the official API. The four temperature-offset sliders and the **Sleep Schedule** switch show the weekly schedule of the Orion app, because that is what they change.
 - Live state is read every 15 seconds (instead of the WebSocket); schedules and sleep stats at the polling interval.
 - Entities, their ids and your history stay the same. **Current Temperature Offset** then follows the bed's live measured temperature, and **Live Connection** shows whether the 15-second readings succeed.
 - A key only covers its own account's sleep stats. Add a second key with **Add or replace partner's official API key**; a linked partner account (above) also keeps working.
-- If Orion refuses the key, readings become unavailable and a repair notice appears. Replace the key, or remove it to go straight back to the normal mode.
+- If Orion refuses the key twice, a minute apart, readings become unavailable and a repair notice appears. The key is tried again every 5 minutes. Replace it, or remove it to go straight back to the normal mode.
+- A key is only accepted if its account has the same bed, with the same serial number, as this integration.
 
 Keys are stored with the integration's other credentials in Home Assistant, unencrypted, and are left out of diagnostics and logs.
 
